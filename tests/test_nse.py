@@ -46,5 +46,50 @@ def test_nonlinear(N, l):
     assert np.max(np.abs(j_hat[~predicted])) / max_j < 1e-12
 
 
+def test_rollout():
+    N = 24
+    l = 2*np.pi
+    nu = 0
+    T = 1
+    g = Grid.make(l,N)
+    x, y = g.coords
+    n0 = 28
+    n_steps = [n0*2**i for i in range(4)]
+    omega = np.cos(3*(2*np.pi/l)*x+ 2*np.pi/l*y)+ np.cos(2*(2*np.pi/l)*x+ 2*np.pi/l*y)
+    psi = poisson_inversion(omega, g).real
+    k_max = 2*np.pi/l*((N-1)//3)
+    v_max = np.max(np.abs(partial_x(psi,g))+np.abs(partial_y(psi,g)))
+    lam = k_max*v_max
+    assert all(lam*T/steps <= 0.3 for steps in n_steps)
+    omega_j = solve_nse(omega, nu, T, n0, l)
+    ds = []
+    for steps in n_steps[1:]:
+        omega_n = solve_nse(omega, nu, T, steps, l)
+        ds.append(np.max(np.abs(omega_j-omega_n)))
+        omega_j = omega_n
+        if len(ds) > 1:
+            assert np.abs((ds[-2]/ds[-1]-16)/16) < 0.05
+    assert all(d  > 1e-13 for d in ds)
 
-    
+def test_rollout_stability():
+    N = 24
+    l = 2*np.pi
+    nu = 0
+    g = Grid.make(l,N)
+    x, y = g.coords
+    n_steps = 60
+    omega = np.cos(3*(2*np.pi/l)*x+ 2*np.pi/l*y)+ np.cos(2*(2*np.pi/l)*x+ 2*np.pi/l*y)
+    psi = poisson_inversion(omega, g).real
+    k_max = 2*np.pi/l*((N-1)//3)
+    v_max = np.max(np.abs(partial_x(psi,g))+np.abs(partial_y(psi,g)))
+    lam = k_max*v_max
+    lamdt1 = 0.8 
+    lamdt2 = 5.168
+    T1 = n_steps*lamdt1/lam
+    T2 = n_steps*lamdt2/lam
+    omega_1 = solve_nse(omega, nu, T1, n_steps, l)
+    omega_2 = solve_nse(omega, nu, T2, n_steps, l)
+    assert np.max(np.abs(omega_1)) <= 10*np.max(np.abs(omega))
+    assert not(np.max(np.abs(omega_2)) <= 10*np.max(np.abs(omega)))
+
+
