@@ -254,3 +254,34 @@ Goal: first validation tests for `nse2d.py`: the linear part, then the nonlinear
 
 Committed: 734f84d
 NEXT: (1) Taylor–Green: N(ω₀) at roundoff, then ω₀e^{−2ν(2π/l)²T} for l = 2π and 3, small and large dt. It does not test the N coupling, since N ≈ 0 on that field. (2) dt self-convergence on the `test_nonlinear` field: ratio → 16, fixed n, dt below advective CFL. (3) Energy budget dE/dt = −2νZ with the mask on.
+## 2026-12-03 (NSE rollout: order test and stability control)
+Goal: verify `solve_nse` + `if_step` end to end at nu = 0 (order 4 in dt on the full 2D nonlinear path), and show what the lambda*dt guard does and does not protect.
+
+### Setup (tests/test_nse.py::test_rollout)
+- nu = 0, N = 24, l = 2 pi, omega0 = cos(3x+y) + cos(2x+y) (non-proportional modes, |J| ~ 1/20 |omega|: weakly nonlinear). With L = 0 the integrating factor is 1, so this is plain RK4 on N in 2D (also exercises the `ifftn` fix).
+- lambda = k_max * v_max = 7. k_max = (2 pi / l) * ((N-1)//3) (kept modes only), v_max = max|psi_x| + max|psi_y| = 1.0 (a sum of maxima, so an upper estimate). lambda*dt = lambda*T/n_steps; ladder n = 28 * 2^i, lambda*dt = 0.25 .. 0.031. Self-convergence at fixed N: the spatial truncation is identical for every dt and cancels, so no reference solution is needed.
+- Why lambda*dt <= 0.3: lambda is the advective rate of the fastest kept mode (|v.k|, imaginary eigenvalue because advection is skew). RK4's imaginary-axis stability limit is 2 sqrt 2 = 2.83, and the error constant grows with (lambda dt)^p, so the dt^4 asymptotics need lambda*dt << 1.
+
+### Measured
+- Successive differences (5 step counts): d = 4.095e-11, 2.560e-12, 1.601e-13, 1.021e-14; ratios 15.996, 15.987, 15.679.
+- The first two are within 0.1% of 16, so the asymptotic regime is reached already at lambda*dt = 0.25. The third falls 2% short, and the deficit grows as d shrinks (truncation would approach 16 from below instead): floor contamination, ratio ~ 16 d/(d + f). f ~ 0.02 * 1.02e-14 ~ 2e-16, about one ulp of an O(1) field. My earlier estimate of the floor (1e-15 .. 1e-14) was 10-50x too pessimistic; the measurement replaced it.
+- Test uses 4 step counts (finest d = 1.6e-13, ~800 f, contamination ~0.1%), ratio tolerance 5%, guard d > 1e-13.
+- Break control: dropping the factor 2 on the a2 weight in `if_step` gives ratio 9.23e-5 / 4.61e-5 = 2.0 (order 1), test fails. Reverted; `git status` clean for src/. The sum of weights was 5/6, so the scheme converges to the wrong solution. Self-convergence cannot see that (it passes for any scheme that converges at order 4 to *something*); the Bernoulli `test_order` and the hand-derived `test_nonlinear` pin the exact answer.
+
+### Bugs and mistakes on the way
+- `np.max(omega_j - omega_n)` without `np.abs`: signed max of an oscillating error, underestimates the max norm. Same class as `np.max` on complex in the 2026-10-17 entry.
+- `2*np.pi/l*(N-1)//3` parses as `(2 pi/l * (N-1)) // 3`, floor-dividing a float product. Agrees at l = 2 pi, wrong elsewhere. Same class as the 2 pi m / l wavenumber bug. Fixed with `((N-1)//3)`.
+- Absolute guard thresholds guessed (1e-12, 1e-11) failed; set from the printed ds instead. A fixed absolute guard is only meaningful relative to the measured floor.
+
+### Stability control (tests/test_nse.py::test_rollout_stability)
+- Setting n0 = 1 (lambda*dt = 7, 3.5, 1.75, 0.875) still passes. Not a defect of the test: instability grows like |R|^n from a ~1e-16 seed, so it needs ~ln(1e16)/ln|R| steps (|R(7i)| ~ 91 -> ~8 steps; |R(3.5i)| ~ 3.8 -> ~28 steps), and a ladder of 1..8 steps cannot show it. Accuracy is set by the solution's own rate (~0.1), not by lambda. So the lambda*dt <= 0.3 assert is a design guard for the asymptotic regime, not a detector. A stability control needs many steps at fixed lambda*dt.
+- First attempt used T = 60*lamdt/lam with n_steps = 80, so the real lambda*dt = 3.5 * 60/80 = 2.625 < 2.83: stable, no blow-up. Class of bug: one quantity (lambda*dt = lambda T / n_steps) defined in two places. Fixed by deriving T from n_steps.
+- With T = n_steps*lamdt/lam, lambda*dt = 3.5 for 60 steps stayed bounded (max|omega| = 3.3, solution evolution, not growth). So lambda overestimates the spectral radius of the linearised operator.
+- Scan at 60 steps, ratio max|omega_T| / max|omega_0|: lambda*dt = 2, 2.5, 3, 4, 5 -> 1.61, 1.66, 1.70, 1.55, 1.25; 6, 7 -> nan. Fine scan 5.16, 5.162, 5.164, 5.167, 5.168, 5.169 -> 1.70, 1.57, 2.22, 3.4e44, 9.5e207, nan.
+- Reading it: the jump of 40+ orders over 0.003 in lambda*dt is not a sharp physical threshold. Once a mode reaches O(1), RK4 iterates the quadratic through its four stages and the amplitude explodes super-exponentially in the last step or two. The onset ~5.165 is where the perturbation reaches O(1) exactly at step 60, so it depends on n_steps. Reaching O(1) from 1e-16 in 60 steps needs |R| ~ 1.85, i.e. z ~ 3.1, not the true limit 2.83. So lambda_eff / lambda ~ 3.1 / 5.165 ~ 0.6 (0.55 if the onset were the true limit). Plausible reason: v varies in space and a wave packet leaves the point where |v_x| + |v_y| peaks, so its rate averages below the local maximum.
+- Prediction, not yet measured: at 240 steps the onset should move to ~4.8 (need only |R| ~ 1.17, z ~ 2.9).
+- The test as committed uses lambda*dt = 5.168 for the unstable case. That is the knife edge (nan at 5.169), so it may flip with a different BLAS/FFT or platform. Should be ~7 (z_eff ~ 4.2, |R| ~ 7 per step).
+- Unstable runs emit overflow/invalid RuntimeWarnings; wrap in `np.errstate(over="ignore", invalid="ignore")`. The assertion is `not (max|omega| <= 10 max|omega0|)`, nan-safe.
+
+Committed: a935cb8 (branch phase1-nse-validation).
+NEXT: (1) test_rollout_stability: unstable case lambda*dt = 7 instead of 5.168, errstate around it; re-set the floor guard from the measurement (~2e-14, 100 f) and tighten the ratio tolerance (measured deviation 0.08%, so ~1% leaves >10x margin). (2) Inviscid drift: E = 1/2 <psi omega>, Z = 1/2 <omega^2> at 0 and T for each n; print |dE|/E0, |dZ|/Z0 first, decide assertions after seeing the ratios (16 for the solution error is predicted; for the drift it could be 16 or 32, since odd powers of a skew operator are skew). (3) Taylor-Green decay and the energy budget dE/dt = -2 nu Z with the mask on. (4) Phase 2 gate (Orszag-Tang) is where the schedule is slipping: stop refining test infrastructure here.
