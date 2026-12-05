@@ -285,3 +285,47 @@ Goal: verify `solve_nse` + `if_step` end to end at nu = 0 (order 4 in dt on the 
 
 Committed: a935cb8 (branch phase1-nse-validation).
 NEXT: (1) test_rollout_stability: unstable case lambda*dt = 7 instead of 5.168, errstate around it; re-set the floor guard from the measurement (~2e-14, 100 f) and tighten the ratio tolerance (measured deviation 0.08%, so ~1% leaves >10x margin). (2) Inviscid drift: E = 1/2 <psi omega>, Z = 1/2 <omega^2> at 0 and T for each n; print |dE|/E0, |dZ|/Z0 first, decide assertions after seeing the ratios (16 for the solution error is predicted; for the drift it could be 16 or 32, since odd powers of a skew operator are skew). (3) Taylor-Green decay and the energy budget dE/dt = -2 nu Z with the mask on. (4) Phase 2 gate (Orszag-Tang) is where the schedule is slipping: stop refining test infrastructure here.
+
+## 2026-12-04 .. 2026-12-05 (inviscid drift of E and Z)
+Goal: at nu = 0 the Galerkin-truncated nonlinear term conserves E = 1/2 <psi omega> and Z = 1/2 <omega^2> exactly (triads k+p+q = 0 all inside the band). RK4 does not, so the drift must be pure time-stepping error and vanish as dt -> 0. Aliasing breaks the triad cancellation and gives a dt-independent plateau. This is what the test is for: self-convergence cannot see a spatial error, because it cancels in the differences.
+
+### Diagnostics (src/dmhd/diagnostics.py)
+- `E(omega, grid)`, `Z(omega)`, `parseval(omega, grid)`. Parseval for unnormalised fft2: mean(psi omega) = (1/N^4) sum_{k != 0} |omega_hat|^2 / k^2.
+- Checked by printing only, not yet a test: two-mode field cos(3x+y) + cos(2x+y) gives E = 0.075 (= 1/2 (1/2 * 1/10 + 1/2 * 1/5)), Z = 0.5; Parseval agrees to 2.8e-17 on E = 0.075, imaginary part ~1e-18.
+- Drift helper is test scaffolding and lives in tests/helpers.py, not src/ (it imports the solver; diagnostics must not depend on solvers).
+
+### Two-mode field: too weakly nonlinear
+- |J| ~ 1/20 |omega|, so the drift reaches the floor after one halving: one clean ratio each (E 14.8, Z 16.4 at 28 -> 56 steps). Not enough to assert an order on.
+
+### Random band-limited field (tests/test_conservation.py::test_drift)
+- N = 24, l = 2 pi, T = 1, seed 0. White noise -> 2/3 mask -> omega_hat[0,0] = 0 -> rms 1. Zero mean is physical (circulation around a periodic box vanishes) and needed (Poisson inversion drops k = 0, so a mean makes psi and omega inconsistent and inflates Z0). Normalise after zeroing the mean. Ladder n0 = int(lambda T / 0.25) + 1, n0 * 2^i for 6 levels, lambda*dt <= 0.3 asserted in the helper.
+- Signed relative drifts, levels 0..5:
+  - dE/E0: -1.617e-9, -2.333e-11, +9.725e-13, +1.369e-13, +1.071e-14, +9.05e-16
+  - dZ/Z0: -1.125e-8, -3.712e-10, -1.282e-11, -4.771e-13, -1.976e-14, -9.99e-16
+  - ratios E: 69.3, -24.0, 7.1, 12.8, 11.8. Ratios Z: 30.3, 29.0, 26.9, 24.1, 19.8.
+- Reading: two-term fit drift = c4 h^4 + c5 h^5 (h = dt / dt_0), fitted on levels 2-3, predicts the other levels to <0.3% (levels 0-1) and residuals ~1e-16 at 4-5.
+  - E: c4 = +8.7e-10, c5 = -2.5e-9. Opposite signs, so they cancel near h = 0.35: E changes sign between levels 1 and 2, and the pairwise ratio is meaningless across the crossing.
+  - Z: c4 = -6.3e-10, c5 = -1.06e-8. Same sign, so the ratio slides from 32 toward 16 as the h^4 share doubles per halving.
+  - Physics: RK4's leading error is mostly phase, i.e. along the level sets of E and Z. Only the normal component changes an invariant, and that enters one order later, so the apparent order at coarse dt is ~5 (|R(iy)|^2 = 1 - y^6/72 in the linear skew case, where the h^4 term is exactly zero). The state-dependent nonlinearity switches on a small h^4 term, which is the true asymptotic order. Interpretation, not tested separately.
+  - Floor ~2e-16 relative (from the fit residuals), not 1e-15 as assumed from the two-mode field, and not 1e-13 as I guessed from the E dip.
+- My priors were wrong twice ("ratio 16", then "window around 32" and "E dip = floor"). Printing signed drifts settled it: `np.abs` in the helper had hidden the E sign flip.
+
+### Assertions
+- Coarsest |dE|/E0, |dZ|/Z0 > 20 floor (not vacuous; nan-safe form).
+- Z: on pairs with both levels above 20 floor, |r/24 - 1| < 0.4 (window [14.4, 33.6] covers the principled [16, 32] for same-sign h^4 + h^5). Counter of checked pairs, `assert counter >= 3` (4 on this ladder).
+- E and the order bound: |dE_i| <= |dE_0| 16^-i + floor, all relative. Margin shrinks to ~2x at level 5 (asymptotic ratio c4/|c4+c5| ~ 0.54). Do not extend the ladder without a safety factor on the first term, or the floor overtakes the bound.
+
+### Bugs and mistakes on the way
+- N, g used before definition in the test (NameError).
+- `n0 = (lam*T)//0.25` is a float and rounds down: TypeError in `range`, and lambda*dt can exceed the guard. Now `int(...) + 1`.
+- Z-ratio branch `if not (Zs[i] <= f) and (Zs[i-1] <= f)`: missing `not` on the second operand, so the branch never ran and the ratio check was dead code. Caught by reading, not by a test. The counter assertion now guards it.
+- Bound mixed units: absolute dE against `floor_relative` made the slack ~9e-14 relative at E0 = 0.046, vacuous at the fine end. Helper now returns signed relative drifts.
+- Unrelated fix while here: `test_jac_conservation` took `.real` before asserting on `.imag` (vacuous). Now asserts on the complex array first.
+
+### Controls
+- Unmasked IC (mask dropped from the IC only): drift 8.9078e-5 at level 0 and 8.9077e-5 at the failing level. dt-independent plateau, fails the order bound. Shows the test sees a state outside the Galerkin subspace.
+- Wrong mask in Grid.make, M = (N-1)//2 (3M >= N, wrapped triads land in the band): test_drift fails on the Z ratio, |r/24 - 1| = 0.958, i.e. r ~ 1.0 (plateau). 27 other tests fail too (all test_jac_conservation cases). Reverted, src/ clean.
+
+
+Committed: 72f3b73 (branch phase1-nse-validation).
+NEXT: (1) Formal diagnostics test: E = 0.075 and Z = 0.5 on the two-mode field, Parseval agreement. Needed before the energy budget: every drift check is relative, so it is blind to a wrong factor or sign in E, and dE/dt = -2 nu Z needs the absolute normalisation. (2) Carry over from 2026-12-03: test_rollout_stability at lambda*dt = 7 with errstate; re-set floor guard and ratio tolerance in test_rollout. (3) Taylor-Green decay and the energy budget dE/dt = -2 nu Z. (4) Phase 2 gate (Orszag-Tang): drift work took two sessions, stop refining test infrastructure.
