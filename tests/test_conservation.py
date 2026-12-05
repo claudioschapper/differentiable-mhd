@@ -1,4 +1,7 @@
 from dmhd.spectral import Grid, partial_x, partial_y, laplacian, poisson_inversion, jacobian
+from dmhd.solvers.nse2d import solve_nse
+from dmhd.diagnostics import E, Z
+from helpers import drift_helper
 import numpy as np
 import pytest
 import dataclasses 
@@ -28,7 +31,6 @@ def test_jac_conservation(N, psi_seed, omega_seed):
     rms_grad_omega = np.sqrt(np.mean(((partial_x(omega,g).real)**2 + (partial_y(omega,g).real)**2)))
 
     jac = np.fft.ifft2(jacobian(psi, omega, g)).real
-    assert np.max(np.abs(jac.imag)) < 1e-13
     rms_jac = np.sqrt(np.mean(jac**2))
 
     assert np.abs(np.mean(jac*psi)/(rms_psi*rms_jac)) < 1e-14
@@ -67,3 +69,29 @@ def test_jac_failure(N, psi_seed, omega_seed):
 
     assert np.abs(np.mean(jac*psi)/(rms_psi*rms_jac)) > 1e-4
     assert np.abs(np.mean(jac*omega)/(rms_omega*rms_jac)) > 1e-4
+
+def test_drift():
+    N = 24
+    l = 2*np.pi
+    nu = 0
+    T = 1
+    g = Grid.make(l,N)
+    floor_relative = 2e-16
+    omega =  np.random.default_rng(0).standard_normal((N, N))
+    omega_hat = np.fft.fft2(omega)*g.mask_twothirds
+    omega_hat[0,0] = 0
+    omega = np.fft.ifft2(omega_hat)
+    omega = omega.real
+    rms_omega = np.sqrt(np.mean(omega**2))
+    omega = omega/rms_omega
+    Es, Zs, dEs, dZs, n_steps = drift_helper(omega, l, T)
+
+    assert not( max(Es) <= 20*floor_relative)
+    assert not( max(Zs) <= 20*floor_relative)
+    counter = 0
+    for i in range(1, len(n_steps)):
+        if not (Zs[i] <= 20*floor_relative) and not(Zs[i-1] <= 20*floor_relative):
+            counter += 1
+            assert np.abs((Zs[i-1]/Zs[i]-24)/24) < 0.4
+        assert np.abs(dEs[i]) <= np.abs(dEs[0])*16**(-i) + floor_relative
+    assert counter >= 3
