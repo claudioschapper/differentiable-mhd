@@ -1,7 +1,9 @@
 from dmhd.spectral import Grid, partial_x, partial_y, laplacian, poisson_inversion, jacobian
 from dmhd.solvers.nse2d import solve_nse
 from dmhd.diagnostics import E, Z
-from helpers import drift_helper
+from helpers import drift_helper, lam
+import math
+import scipy
 import numpy as np
 import pytest
 import dataclasses 
@@ -95,3 +97,38 @@ def test_drift():
             assert np.abs((Zs[i-1]/Zs[i]-24)/24) < 0.4
         assert np.abs(dEs[i]) <= np.abs(dEs[0])*16**(-i) + floor_relative
     assert counter >= 3
+
+
+def test_budget():
+    N = 24
+    l = 2*np.pi
+    nu = 1e-3
+    T = 1
+    g = Grid.make(l,N)
+    n = 64
+    dt = T/n
+    J = 16
+    delt = T/J
+    m = n//J
+    omega =  np.random.default_rng(0).standard_normal((N, N))
+    omega_hat = np.fft.fft2(omega)*g.mask_twothirds
+    omega_hat[0,0] = 0
+    omega = np.fft.ifft2(omega_hat)
+    omega = omega.real
+    omega_j = omega
+    la = lam(omega, l, T)
+    assert la*dt < 0.3
+    Es, Zs = [E(omega_j, g)], [Z(omega_j)]
+    for i in range(J):
+        omega_j = solve_nse(omega_j, nu, delt, m, l)
+        Es.append(E(omega_j, g))
+        Zs.append(Z(omega_j))
+    integ = 2*nu*scipy.integrate.simpson(Zs, dx = delt)
+    dE = Es[-1] - Es[0]
+    R = dE + integ
+    assert dE < 0
+    assert np.abs(R/np.abs(dE)) < 1e-9
+    assert np.abs(dE)/Es[0] < 0.05
+    assert np.abs(dE)/Es[0] > 0.01
+
+

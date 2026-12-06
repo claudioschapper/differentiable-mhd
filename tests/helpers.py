@@ -30,3 +30,13 @@ def drift_helper(omega, l, T):
         Es.append(np.abs(dE)/E0)
         Zs.append(np.abs(dZ)/Z0)
     return (Es, Zs, dEs, dZs, n_steps)
+
+def lam(omega, l, T):
+    N = omega.shape[0]
+    assert omega.shape == (N,N)
+    g = Grid.make(l,N)
+    nu = 0
+    psi = poisson_inversion(omega, g).real
+    k_max = 2*np.pi/l*((N-1)//3)
+    v_max = np.max(np.abs(partial_x(psi,g))+np.abs(partial_y(psi,g)))
+    return k_max*v_max
