@@ -329,3 +329,34 @@ Goal: at nu = 0 the Galerkin-truncated nonlinear term conserves E = 1/2 <psi ome
 
 Committed: 72f3b73 (branch phase1-nse-validation).
 NEXT: (1) Formal diagnostics test: E = 0.075 and Z = 0.5 on the two-mode field, Parseval agreement. Needed before the energy budget: every drift check is relative, so it is blind to a wrong factor or sign in E, and dE/dt = -2 nu Z needs the absolute normalisation. (2) Carry over from 2026-12-03: test_rollout_stability at lambda*dt = 7 with errstate; re-set floor guard and ratio tolerance in test_rollout. (3) Taylor-Green decay and the energy budget dE/dt = -2 nu Z. (4) Phase 2 gate (Orszag-Tang): drift work took two sessions, stop refining test infrastructure.
+
+## 2026-12-06 (E, Z, Parseval tests; viscous energy budget)
+Goal: pin the absolute normalisation of E and Z (every drift check divides by E0, Z0 and is blind to a wrong factor), then test the nu > 0 path through the integrating factor on the full nonlinear problem: dE/dt = -2 nu Z. Physics: dE/dt = <psi omega_t> = <psi J> + nu <psi lap omega>; the first term vanishes on the truncated grid (previous entry), the second is -nu <omega^2> after two integrations by parts. Exact for the Galerkin system, so any residual is time stepping or quadrature.
+
+### Diagnostics tests (tests/test_diagnostics.py)
+- `test_metrics(l)` for l = 2 pi and 3: omega = cos(2 pi (3x+y)/l) + cos(2 pi (2x+y)/l). Reference Z = 0.5 (independent of l), E = 0.075 (l / 2 pi)^2 (every k scales by 2 pi / l). Absolute tolerance 1e-14. The l = 3 case is the one that catches the 2 pi m / l wavenumber bug class; it is invisible at l = 2 pi. Reference written from the physics, not copied from output.
+- `test_pos_par`: random band-limited zero-mean field. E > 0 (psi_hat = omega_hat / |k|^2, so <psi omega> = sum |omega_hat|^2 / k^2 > 0), and Parseval: mean(psi omega) agrees with N^-4 sum |omega_hat|^2 / |k|^2 to 1e-14 relative (abs of the complex difference, so the imaginary part is covered too).
+- Bug found by reading: `parseval` set the k = 0 entry of |k|^2 to 1, so the spectral side included |omega_hat_0|^2 / N^4 while the real-space side (psi_hat_0 = 0) did not. The two agree only for zero-mean input. Fixed by projecting onto the Galerkin subspace inside the function (mask, omega_hat[0,0] = 0), documented in the docstring: inputs outside the band or with a mean are not detected by it.
+- Controls: sign of poisson_inversion flipped: all three tests fail (test_metrics at both l, test_pos_par on the positivity assert, so the Parseval line was not reached). Drop the 1/2 in E: test_metrics fails (E = 0.15 vs 0.075), test_pos_par still passes. So the absolute and the cross-check tests are independent. Not run: a control that fails the Parseval line on its own (kx**2 instead of kx**2+ky**2 in parseval).
+
+### Budget (tests/test_conservation.py::test_budget)
+- Setup: N = 24, l = 2 pi, nu = 1e-3, T = 1, same random band-limited zero-mean field as test_drift but NOT normalised to rms 1 (seed 0). Chunked run omega_{j+1} = solve_nse(omega_j, nu, Delta, m, l), Delta = T/J, m steps per chunk; E_j, Z_j recorded; Simpson (`scipy.integrate.simpson`, dx = Delta, J even). R = E(T) - E(0) + 2 nu int Z dt.
+- dt must be defined once: dt = T/n, Delta = m dt, m = n // J. First attempt (m0 = ceil(n0/J) with a stale J = 8, m0 = 3) could not be halved to double J (m = 1 forever). Fix: choose dt from the finest J, then J in {J_max, J_max/2, ...} with m = n/J. Also `int(n0/J) + 1` is one step too many when J divides n0; `math.ceil`.
+- Measured R/|dE|, decomposed as R = e(dt) + q(J) (time stepping + quadrature):
+  - J = 8, m = 3, 6, 12, 24 (n = 24..192): -5.29e-9, 2.187e-9, 2.210e-9, 2.199e-9. Plateau independent of dt: the Simpson error at Delta = 1/8. Only the first point sees RK4.
+  - n = 96, J = 8, 16, 32: 2.2105e-9, 1.501e-10, 2.168e-11. Ratios 14.7 (Simpson, ~16), then 6.9: leftover RK4 error at dt = T/96 (~1e-11), not roundoff (~1e-14 relative on a 1e-3 dissipation).
+  - n = 32, J = 32, 16, 8: -1.2018e-9, -1.0734e-9, +9.87e-10. Model check: e(T/32) = -1.21e-9, q(16) = 1.4e-10, q(8) = 2.21e-9 predicts -1.07e-9 and +1.0e-9: matches to the printed digits. The sign flip is the two terms crossing, so a pairwise ratio across it means nothing (same situation as the E drift).
+  - Order of e not claimed: -1.2e-9 at T/32 vs ~+1.3e-11 at T/96 has the right magnitude for dt^4 (x81) but the opposite sign, so there is a competing term.
+- Operating point n = 64 (dt = T/64), J = 16, m = 4: R/|dE| = 1.70e-10, |dE|/E0 = 2.10%. Assertions: lambda dt < 0.3 (lambda from `lam` in tests/helpers.py), dE < 0 (signed), |R|/|dE| < 1e-9 (~6x margin), 0.01 < |dE|/E0 < 0.05 (two-sided, so a solver that ignores nu cannot pass vacuously).
+- Controls (all fail):
+  - nu = 0 passed to solve_nse only (integral keeps nu): dE = +1.97e-14 (RK4 drift), fails `dE < 0`; would also fail |R|/|dE| (~1e10) regardless of the sign.
+  - 2 nu passed to solve_nse: R/|dE| = 0.4999999999. Exactly 1/2 by algebra (dE = -4 nu int Z, integral +2 nu int Z), and the 1e-10 deviation is the measured residual: the budget closes quantitatively.
+  - |k| instead of |k|^2 in L (edit in nse2d.py, reverted, `git diff src/dmhd/solvers/nse2d.py` empty): R/|dE| = 3.16. This one tests solve_nse's construction of the viscous operator, not the test inputs.
+- The test is nearly blind to the RK4 order (quadrature dominates); the rollout order test covers that. Its job is the nu > 0 path through the integrating factor.
+
+### Open
+- `lam` in tests/helpers.py duplicates the lambda block in `drift_helper` and in test_nse.py; switch them over.
+- The ratio and the floor guard in test_rollout, and test_rollout_stability at lambda dt = 7 with errstate (carried over from 2026-12-03).
+NEXT: (1) Taylor-Green decay (exact e^{-2 nu k^2 t}, tests the integrating factor alone, J = 0). (2) Open items above. (3) Phase 2 gate (Orszag-Tang): test infrastructure has taken three sessions, stop refining it.
+
+Committed: 372eef6 (branch phase1-nse-validation).
