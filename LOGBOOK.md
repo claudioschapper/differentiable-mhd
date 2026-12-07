@@ -360,3 +360,26 @@ Goal: pin the absolute normalisation of E and Z (every drift check divides by E0
 NEXT: (1) Taylor-Green decay (exact e^{-2 nu k^2 t}, tests the integrating factor alone, J = 0). (2) Open items above. (3) Phase 2 gate (Orszag-Tang): test infrastructure has taken three sessions, stop refining it.
 
 Committed: 372eef6 (branch phase1-nse-validation).
+
+## 2026-12-07 (Taylor-Green: integrating factor alone)
+Goal: test the viscous operator and the integrating factor with J = 0, where the exact solution is known. For any omega supported on one shell |k|^2 = const, psi = omega / |k|^2, so J(psi, omega) = 0 and omega(t) = omega_0 e^{-nu kappa^2 t}, kappa^2 = |m|^2 (2 pi / l)^2. (E and Z decay as e^{-2 nu kappa^2 t}; omega itself as e^{-nu kappa^2 t}.) With N = 0 the integrating-factor step is exact for any n_steps, so the test also pins stiff stability: explicit RK4 amplifies by R(-3) = 1.375 where the truth is 0.050.
+
+### Tests (tests/test_nse.py)
+- `test_tg(l, a, n_steps)`, l in {2 pi, 3}, a in {1, 3, 10}, n_steps in {1, 4, 16}. Two fields: omega_0 = 2 sin(kx) sin(ky) (kappa^2 = 2 (2 pi / l)^2) and a random field on the shell |k|^2 = 25 (12 modes, rms 1, seed 0; its Laplacian eigenvalue is asserted to 1e-13 first, so the field is on the shell). nu = a l^2 / 8 pi^2 gives nu kappa^2 T = a for the single mode, nu / 12.5 gives the same exponent for the shell. Absolute error < 1e-14.
+- `test_tg_limnu(l, n_steps, X)`, X = nu kappa^2 T in {1e-2, 1e-3, 1e-4, 1e-5, 0}. dev = max|omega - omega_0| = X max|omega_0| (1 - X/2 + ...); assert |dev / (X max|omega_0|) - 1| < X. X = 0: dev < 1e-14 (nothing may change at nu = 0). Parametrised by X, not nu, so the tolerance is the truncation of the expansion.
+- Why a <= 10: scanning nu upward, the absolute error flattens once the exact solution drops to the roundoff floor (~6e-18 on the shell field). Absolute error is meaningless there; tests live where e^{-a} >> floor. Hypothesis, not checked: the floor is the roundoff residual of J on the shell.
+- Measured worst case over all test_tg cases: 2.3e-15 (typical 1e-16 to 1e-15). The 1e-14 tolerance is only ~4x above it, below the 20x I want. Seed and N are fixed so it is deterministic here; loosen to ~5e-14 if it flakes on another platform (a = 10 spurious dissipation of 1e-8 still gives 9e-13).
+
+### Controls (all edits to nse2d.py, reverted each time)
+- |k| for |k|^2 in L: 66 fail (of 74 at the time).
+- Factor 2 in L: 66 fail; limnu quantity ~0.99998 (rate doubled).
+- Wavenumbers in L divided by 2 pi / l (integer wavenumbers): 33 fail, 41 pass. Every failing id is l = 3 (test_linear, test_tg, test_tg_limnu); all l = 2 pi pass. This is why l = 3 is parametrised.
+- Viscous term explicit (L = 0 in if_step, L u_hat added to N): n_steps = 1 errors 0.0142, 2.65, 582 for a = 1, 3, 10 = 2 |R(-a) - e^{-a}| with R the RK4 stability polynomial, as predicted. n_steps >= 4 blow up (1e2 ... 1e206, nan): not the TG mode (z = a / n) but the highest grid modes, z = nu k_max^2 h = O(100) a / n_steps >> 2.78; roundoff there is amplified and then the nonlinear term feeds it. I had predicted ~1e-7 at n = 16 from the TG mode alone: wrong, the stiffness is a property of the grid, not of the solution.
+- Output times (1 - 1e-8): test_tg errors 7.36e-9, 9.96e-10, 9.08e-13 = 2 e^{-a} 1e-8; limnu fails at X = 1e-5 (9.95e-4 vs tolerance 1e-5, = 1e-8 / X). test_tg catches it first, so limnu is not the sole detector of nu-independent dissipation; its extra value is the X = 0 case and the rate scaling.
+- Blindness check: sign of the nonlinear term flipped. All TG tests pass (J = 0, as designed); only test_nonlinear fails in test_nse.py (6 cases, quantity 2.0 = |-j - j| / |j|). The conservation tests are sign-blind too (-J conserves E and Z), so test_nonlinear alone guards the sign.
+
+### Open
+- Run the full suite with the sign of J flipped and record what else fails; if nothing, add a test that sees the sign (Orszag-Tang will be the first thing to exercise it).
+- `lam` dedupe; test_rollout floor guard and ratio tolerance; test_rollout_stability at lambda dt = 7 with errstate (carried over).
+- Parseval-line-only control (kx**2 instead of kx**2 + ky**2).
+NEXT: Phase 2 gate (Orszag-Tang). Test infrastructure has now taken four sessions for the NSE alone; the next session starts MHD.
