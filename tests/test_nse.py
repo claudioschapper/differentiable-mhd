@@ -92,4 +92,62 @@ def test_rollout_stability():
     assert np.max(np.abs(omega_1)) <= 10*np.max(np.abs(omega))
     assert not(np.max(np.abs(omega_2)) <= 10*np.max(np.abs(omega)))
 
+@pytest.mark.parametrize("l", [2*np.pi, 3])
+@pytest.mark.parametrize("a", [1, 3, 10])
+@pytest.mark.parametrize("n_steps", [1, 4, 16])
+def test_tg(l, a, n_steps):
+    N = 24
+    T = 1
+    nu = a*(l**2)/(8*np.pi**2)
+    g = Grid.make(l, N)
+    x, y = g.coords
+    omega0 = 2*np.sin(x*((2*np.pi)/l))*np.sin(y*((2*np.pi)/l))
+    omega = solve_nse(omega0, nu, T, n_steps, l)
+    assert np.max(np.abs(omega - np.exp(-2*((2*np.pi/l)**2)*nu*T)*omega0)) < 1e-14
+    modes = np.fft.fftfreq(N, d=1/N)
+    mx = np.meshgrid(modes, np.zeros(N), indexing="ij")[0]
+    my = np.meshgrid(np.zeros(N), modes, indexing="ij")[1]
+    mask = mx**2 + my**2 == 25
+    omegar = np.random.default_rng(0).standard_normal((N, N))
+    omegar_hat = np.fft.fft2(omegar)*mask
+    assert np.count_nonzero(omegar_hat) == 12
+    omegar = np.fft.ifft2(omegar_hat).real
+    omegar0 = omegar/np.sqrt(np.mean(omegar**2))
+    assert np.max(np.abs(laplacian(omegar, g)+25*((2*np.pi/l)**2)*omegar)) < 1e-13
+    nu = nu/12.5
+    omegar = solve_nse(omegar0, nu, T, n_steps, l)
+    assert np.max(np.abs(omegar - np.exp(-25*((2*np.pi/l)**2)*nu*T)*omegar0)) < 1e-14
 
+@pytest.mark.parametrize("l", [2*np.pi, 3])
+@pytest.mark.parametrize("n_steps", [1, 4, 16])
+@pytest.mark.parametrize("X", [1e-2, 1e-3, 1e-4, 1e-5, 0])
+def test_tg_limnu(l, n_steps, X):
+
+    N = 24
+    T = 1
+
+    g = Grid.make(l, N)
+    x, y = g.coords
+    omega0 = 2*np.sin(x*((2*np.pi)/l))*np.sin(y*((2*np.pi)/l))
+    modes = np.fft.fftfreq(N, d=1/N)
+    mx = np.meshgrid(modes, np.zeros(N), indexing="ij")[0]
+    my = np.meshgrid(np.zeros(N), modes, indexing="ij")[1]
+    mask = mx**2 + my**2 == 25
+    omegar = np.random.default_rng(0).standard_normal((N, N))
+    omegar_hat = np.fft.fft2(omegar)*mask
+    omegar = np.fft.ifft2(omegar_hat).real
+    omegar0 = omegar/np.sqrt(np.mean(omegar**2))
+
+    k1 = 2*(2*np.pi/l)**2
+    k2 = 25*(2*np.pi/l)**2
+    nu1, nu2 = X/(k1*T), X/(k2*T)
+    omega1 = solve_nse(omega0, nu1, T, n_steps, l)
+    omega2 = solve_nse(omegar0, nu2, T, n_steps, l)
+    dev1 = np.max(np.abs(omega1 - omega0))
+    dev2 = np.max(np.abs(omega2 - omegar0)) 
+    if X != 0:
+        assert np.abs(dev1/(X*np.max(np.abs(omega0)))-1) < X 
+        assert np.abs(dev2/(X*np.max(np.abs(omegar0))) - 1) < X 
+    else:
+        assert dev1 < 1e-14
+        assert dev2 < 1e-14
