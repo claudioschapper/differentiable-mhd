@@ -20,8 +20,9 @@ def test_pos_par():
     l = 2*np.pi
     g = Grid.make(l,N)
     omega =  np.random.default_rng(0).standard_normal((N, N))
-    omega_hat = np.fft.fft2(omega)*g.mask_twothirds
+    omega_hat = np.fft.fft2(omega)
     omega_hat[0,0] = 0
     omega = np.fft.ifft2(omega_hat).real
+    omega += 1
     assert E(omega, g) > 0
     assert np.abs((parseval(omega, g)[0]-parseval(omega, g)[1])/parseval(omega, g)[0]) < 1e-14

@@ -16,16 +16,17 @@ def parseval(omega, grid):
     Both are 2E, so this is a consistency test of poisson_inversion and the
     k-grid, not a source of E.
 
-    omega is first projected onto the Galerkin subspace: the 2/3 mask is
-    applied and the k = 0 mode is zeroed (psi has no mean, so omega_hat[0,0]
-    would add |omega_hat_0|^2 to the spectral side only). Inputs outside the band
-    or with a nonzero mean are therefore NOT detected by this function.
-    The k = 0 entry of |k|^2 is set to 1 only to avoid 0/0; it multiplies 0.
+    The k = 0 mode of omega is zeroed first: psi has no mean, so a nonzero
+    omega_hat[0,0] would add |omega_hat_0|^2 / (N^4 |k|^2) to the spectral side
+    only. A nonzero mean in omega is therefore NOT detected by this function.
+    |k|^2 at k = 0 is set to 2 (kx = ky = 1) only to avoid 0/0; it multiplies 0.
+    No band limit is needed: Parseval holds for any field on the grid, so no
+    2/3 mask is applied.
 
     The first element is complex (imaginary part ~ roundoff for real omega), so
     assert on the absolute value of the difference to cover both parts.
     """
-    omega_hat = np.fft.fft2(omega)*grid.mask_twothirds
+    omega_hat = np.fft.fft2(omega)
     omega_hat[0,0] = 0
     omega = np.fft.ifft2(omega_hat)
     kx = grid.kx_even_der.copy()

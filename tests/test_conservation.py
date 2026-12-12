@@ -116,7 +116,7 @@ def test_budget():
     omega = np.fft.ifft2(omega_hat)
     omega = omega.real
     omega_j = omega
-    la = lam(omega, l, T)
+    la = lam(omega, l)
     assert la*dt < 0.3
     Es, Zs = [E(omega_j, g)], [Z(omega_j)]
     for i in range(J):
