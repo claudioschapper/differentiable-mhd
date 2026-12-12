@@ -397,7 +397,7 @@ Goal: close the open items from 12-06 and 12-07: controls on the Parseval line, 
 
 ### lam (tests/helpers.py)
 - `lam(omega, l)`: dropped the unused `T` and the dead `nu = 0`. `test_rollout`, `test_rollout_stability` and `test_budget` use it; the local is called `la` (a local named `lam` shadows the function: `lam = lam(...)` is an UnboundLocalError).
-- Not done: `drift_helper` still has its own copy of the block (its local `lam` shadows the function, so it needs a rename first). Optional: pin lam by hand. On the two-mode field lambda = 7 at every l (k_max = 7 (2 pi / l), v_max = (l / 2 pi) * 1; the l-dependence cancels); would catch the `(N-1)//3` precedence bug at l = 3.
+- `drift_helper` now calls `lam` too (local renamed `la`; same shadowing reason). Not done, optional: pin lam by hand. On the two-mode field lambda = 7 at every l (k_max = 7 (2 pi / l), v_max = (l / 2 pi) * 1; the l-dependence cancels); would catch the `(N-1)//3` precedence bug at l = 3.
 
 ### test_rollout / test_rollout_stability (thresholds from 12-03)
 - test_rollout: ratio tolerance 5% -> 1% (measured deviations 0.03% and 0.08%); floor guard 1e-13 -> 2e-14 (100 f, f ~ 2e-16; the finest d = 1.6e-13 had only 1.6x margin over the old guard, 8x over the new one). Claudio reports the guard-trip control (a fifth ladder level, d ~ 1.0e-14 < 2e-14, must trip) was run and failed as expected; the values were not recorded.
@@ -405,7 +405,9 @@ Goal: close the open items from 12-06 and 12-07: controls on the Parseval line, 
 
 ### Open
 - errstate around the lambda dt = 7 run (warnings only, no failures).
-- `drift_helper` onto `lam`; optional pinned lam test.
-- Full suite with the sign of J flipped: which tests besides `test_nonlinear` fail? If none, add one that sees the sign.
-- `test_tg` abs 1e-14 is ~4x above the measured worst case 2.3e-15 (12-07).
+- Optional pinned lam test.
+- `test_tg` abs 1e-14 is ~4x above the measured worst case 2.3e-15 (12-07); accepted by Claudio, deterministic here (fixed seed and N).
 NEXT: Phase 2 (Orszag-Tang). The NSE validation is done; stop refining test infrastructure.
+
+### Sign of J (full suite, sign flipped in `jacobian`)
+- 34 failed, 182 passed: 6 `test_nonlinear` (quantity 2.0 = |-j - j|/|j|), `test_jacobian` (12.0 = 2 max|J|) and 27 `test_jac_mask`. Everything else passes: Taylor-Green, drift, budget and rollout are blind to the sign of J, as designed (-J conserves E and Z, J = 0 on a shell). So the sign is guarded at two levels (the `jacobian` unit tests and the `nonlinear` wrapper test), not by a single test as I feared on 12-07 (that flip was in `nonlinear` and only `test_nse.py` was run). Source reverted, `git diff src/` clean.

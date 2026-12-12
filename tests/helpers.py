@@ -8,14 +8,11 @@ def drift_helper(omega, l, T):
     assert omega.shape == (N,N)
     g = Grid.make(l,N)
     nu = 0
-    psi = poisson_inversion(omega, g).real
-    k_max = 2*np.pi/l*((N-1)//3)
-    v_max = np.max(np.abs(partial_x(psi,g))+np.abs(partial_y(psi,g)))
-    lam = k_max*v_max
-    n0 = ((lam*T)/0.25)
+    la = lam(omega, l)
+    n0 = ((la*T)/0.25)
     n0 = int(n0)+1
     n_steps = [n0*(2**i) for i in range(6)]
-    assert all(lam*T/steps <= 0.3 for steps in n_steps)
+    assert all(la*T/steps <= 0.3 for steps in n_steps)
     E0 = E(omega, g) 
     Z0 = Z(omega)
     Es = []
