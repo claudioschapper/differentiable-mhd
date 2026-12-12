@@ -383,3 +383,29 @@ Goal: test the viscous operator and the integrating factor with J = 0, where the
 - `lam` dedupe; test_rollout floor guard and ratio tolerance; test_rollout_stability at lambda dt = 7 with errstate (carried over).
 - Parseval-line-only control (kx**2 instead of kx**2 + ky**2).
 NEXT: Phase 2 gate (Orszag-Tang). Test infrastructure has now taken four sessions for the NSE alone; the next session starts MHD.
+
+## 2026-12-12 (Parseval controls, lam dedupe, rollout thresholds)
+Goal: close the open items from 12-06 and 12-07: controls on the Parseval line, one `lam`, and the carried-over `test_rollout` / `test_rollout_stability` edits. Full suite: 216 passed.
+
+### Parseval (tests/test_diagnostics.py::test_pos_par, src/dmhd/diagnostics.py::parseval)
+- Controls on the Parseval line (the positivity line was covered on 12-06):
+  - `kx**2` for `kx**2 + ky**2`: relative error inf (divide by zero: kx = 0 on a whole line of modes). Fails, but through a warning, not a finite mismatch.
+  - N^-4 -> N^-2: 575.0000000000001 = N^2 - 1 for N = 24.
+- The mean projection (`omega_hat[0,0] = 0`) had no test that could see it. The test zero-meaned its own input, so deleting the projection left it green; the bug had been found by reading and no test had ever failed on it. Class: the test input already satisfies the precondition the code under test enforces. Fix: after zeroing, add c = 1 to the field, so the input has an exact mean. Control (projection deleted from parseval): spectral side 0.5430833645527519 against 0.04308336455275191, difference 0.500000 = c^2/2, relative error 11.605. Not c^2: kx[0][0] = ky[0][0] = 1 makes |k|^2 = 2 at k = 0, so the stray term is |omega_hat_0|^2 / (2 N^4) = c^2/2. My prediction (c^2, relative ~26) was off by exactly that factor; the printed numbers settled it. The docstring said "set to 1"; it now says 2.
+- The 2/3 mask inside parseval was redundant. Parseval is orthogonality of Fourier modes and holds for any field on the grid as long as both sides use the same |k|^2; the mask only changed which field both sides saw. Control: deleted it and fed a full-spectrum zero-mean random field (no band limit): still agrees to 1e-14. Removed from parseval, and from the test input, which now covers every mode including Nyquist (a coverage gain, not only cleanup). In the mean control the difference is exactly 0.500000, so the mask removal contributes nothing.
+- Docstring rewritten: mean projection only, |k|^2 = 2 at k = 0, no band limit needed.
+
+### lam (tests/helpers.py)
+- `lam(omega, l)`: dropped the unused `T` and the dead `nu = 0`. `test_rollout`, `test_rollout_stability` and `test_budget` use it; the local is called `la` (a local named `lam` shadows the function: `lam = lam(...)` is an UnboundLocalError).
+- Not done: `drift_helper` still has its own copy of the block (its local `lam` shadows the function, so it needs a rename first). Optional: pin lam by hand. On the two-mode field lambda = 7 at every l (k_max = 7 (2 pi / l), v_max = (l / 2 pi) * 1; the l-dependence cancels); would catch the `(N-1)//3` precedence bug at l = 3.
+
+### test_rollout / test_rollout_stability (thresholds from 12-03)
+- test_rollout: ratio tolerance 5% -> 1% (measured deviations 0.03% and 0.08%); floor guard 1e-13 -> 2e-14 (100 f, f ~ 2e-16; the finest d = 1.6e-13 had only 1.6x margin over the old guard, 8x over the new one). Claudio reports the guard-trip control (a fifth ladder level, d ~ 1.0e-14 < 2e-14, must trip) was run and failed as expected; the values were not recorded.
+- test_rollout_stability: unstable case lambda dt = 5.168 (knife edge, nan at 5.169) -> 7. The suite gives 3 RuntimeWarnings (invalid value in fft) from the nan at lambda dt = 7; `np.errstate(over="ignore", invalid="ignore")` around that run is not yet added.
+
+### Open
+- errstate around the lambda dt = 7 run (warnings only, no failures).
+- `drift_helper` onto `lam`; optional pinned lam test.
+- Full suite with the sign of J flipped: which tests besides `test_nonlinear` fail? If none, add one that sees the sign.
+- `test_tg` abs 1e-14 is ~4x above the measured worst case 2.3e-15 (12-07).
+NEXT: Phase 2 (Orszag-Tang). The NSE validation is done; stop refining test infrastructure.
