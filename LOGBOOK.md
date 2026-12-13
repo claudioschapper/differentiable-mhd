@@ -254,3 +254,160 @@ Goal: first validation tests for `nse2d.py`: the linear part, then the nonlinear
 
 Committed: 734f84d
 NEXT: (1) Taylor–Green: N(ω₀) at roundoff, then ω₀e^{−2ν(2π/l)²T} for l = 2π and 3, small and large dt. It does not test the N coupling, since N ≈ 0 on that field. (2) dt self-convergence on the `test_nonlinear` field: ratio → 16, fixed n, dt below advective CFL. (3) Energy budget dE/dt = −2νZ with the mask on.
+## 2026-12-03 (NSE rollout: order test and stability control)
+Goal: verify `solve_nse` + `if_step` end to end at nu = 0 (order 4 in dt on the full 2D nonlinear path), and show what the lambda*dt guard does and does not protect.
+
+### Setup (tests/test_nse.py::test_rollout)
+- nu = 0, N = 24, l = 2 pi, omega0 = cos(3x+y) + cos(2x+y) (non-proportional modes, |J| ~ 1/20 |omega|: weakly nonlinear). With L = 0 the integrating factor is 1, so this is plain RK4 on N in 2D (also exercises the `ifftn` fix).
+- lambda = k_max * v_max = 7. k_max = (2 pi / l) * ((N-1)//3) (kept modes only), v_max = max|psi_x| + max|psi_y| = 1.0 (a sum of maxima, so an upper estimate). lambda*dt = lambda*T/n_steps; ladder n = 28 * 2^i, lambda*dt = 0.25 .. 0.031. Self-convergence at fixed N: the spatial truncation is identical for every dt and cancels, so no reference solution is needed.
+- Why lambda*dt <= 0.3: lambda is the advective rate of the fastest kept mode (|v.k|, imaginary eigenvalue because advection is skew). RK4's imaginary-axis stability limit is 2 sqrt 2 = 2.83, and the error constant grows with (lambda dt)^p, so the dt^4 asymptotics need lambda*dt << 1.
+
+### Measured
+- Successive differences (5 step counts): d = 4.095e-11, 2.560e-12, 1.601e-13, 1.021e-14; ratios 15.996, 15.987, 15.679.
+- The first two are within 0.1% of 16, so the asymptotic regime is reached already at lambda*dt = 0.25. The third falls 2% short, and the deficit grows as d shrinks (truncation would approach 16 from below instead): floor contamination, ratio ~ 16 d/(d + f). f ~ 0.02 * 1.02e-14 ~ 2e-16, about one ulp of an O(1) field. My earlier estimate of the floor (1e-15 .. 1e-14) was 10-50x too pessimistic; the measurement replaced it.
+- Test uses 4 step counts (finest d = 1.6e-13, ~800 f, contamination ~0.1%), ratio tolerance 5%, guard d > 1e-13.
+- Break control: dropping the factor 2 on the a2 weight in `if_step` gives ratio 9.23e-5 / 4.61e-5 = 2.0 (order 1), test fails. Reverted; `git status` clean for src/. The sum of weights was 5/6, so the scheme converges to the wrong solution. Self-convergence cannot see that (it passes for any scheme that converges at order 4 to *something*); the Bernoulli `test_order` and the hand-derived `test_nonlinear` pin the exact answer.
+
+### Bugs and mistakes on the way
+- `np.max(omega_j - omega_n)` without `np.abs`: signed max of an oscillating error, underestimates the max norm. Same class as `np.max` on complex in the 2026-10-17 entry.
+- `2*np.pi/l*(N-1)//3` parses as `(2 pi/l * (N-1)) // 3`, floor-dividing a float product. Agrees at l = 2 pi, wrong elsewhere. Same class as the 2 pi m / l wavenumber bug. Fixed with `((N-1)//3)`.
+- Absolute guard thresholds guessed (1e-12, 1e-11) failed; set from the printed ds instead. A fixed absolute guard is only meaningful relative to the measured floor.
+
+### Stability control (tests/test_nse.py::test_rollout_stability)
+- Setting n0 = 1 (lambda*dt = 7, 3.5, 1.75, 0.875) still passes. Not a defect of the test: instability grows like |R|^n from a ~1e-16 seed, so it needs ~ln(1e16)/ln|R| steps (|R(7i)| ~ 91 -> ~8 steps; |R(3.5i)| ~ 3.8 -> ~28 steps), and a ladder of 1..8 steps cannot show it. Accuracy is set by the solution's own rate (~0.1), not by lambda. So the lambda*dt <= 0.3 assert is a design guard for the asymptotic regime, not a detector. A stability control needs many steps at fixed lambda*dt.
+- First attempt used T = 60*lamdt/lam with n_steps = 80, so the real lambda*dt = 3.5 * 60/80 = 2.625 < 2.83: stable, no blow-up. Class of bug: one quantity (lambda*dt = lambda T / n_steps) defined in two places. Fixed by deriving T from n_steps.
+- With T = n_steps*lamdt/lam, lambda*dt = 3.5 for 60 steps stayed bounded (max|omega| = 3.3, solution evolution, not growth). So lambda overestimates the spectral radius of the linearised operator.
+- Scan at 60 steps, ratio max|omega_T| / max|omega_0|: lambda*dt = 2, 2.5, 3, 4, 5 -> 1.61, 1.66, 1.70, 1.55, 1.25; 6, 7 -> nan. Fine scan 5.16, 5.162, 5.164, 5.167, 5.168, 5.169 -> 1.70, 1.57, 2.22, 3.4e44, 9.5e207, nan.
+- Reading it: the jump of 40+ orders over 0.003 in lambda*dt is not a sharp physical threshold. Once a mode reaches O(1), RK4 iterates the quadratic through its four stages and the amplitude explodes super-exponentially in the last step or two. The onset ~5.165 is where the perturbation reaches O(1) exactly at step 60, so it depends on n_steps. Reaching O(1) from 1e-16 in 60 steps needs |R| ~ 1.85, i.e. z ~ 3.1, not the true limit 2.83. So lambda_eff / lambda ~ 3.1 / 5.165 ~ 0.6 (0.55 if the onset were the true limit). Plausible reason: v varies in space and a wave packet leaves the point where |v_x| + |v_y| peaks, so its rate averages below the local maximum.
+- Prediction, not yet measured: at 240 steps the onset should move to ~4.8 (need only |R| ~ 1.17, z ~ 2.9).
+- The test as committed uses lambda*dt = 5.168 for the unstable case. That is the knife edge (nan at 5.169), so it may flip with a different BLAS/FFT or platform. Should be ~7 (z_eff ~ 4.2, |R| ~ 7 per step).
+- Unstable runs emit overflow/invalid RuntimeWarnings; wrap in `np.errstate(over="ignore", invalid="ignore")`. The assertion is `not (max|omega| <= 10 max|omega0|)`, nan-safe.
+
+Committed: a935cb8 (branch phase1-nse-validation).
+NEXT: (1) test_rollout_stability: unstable case lambda*dt = 7 instead of 5.168, errstate around it; re-set the floor guard from the measurement (~2e-14, 100 f) and tighten the ratio tolerance (measured deviation 0.08%, so ~1% leaves >10x margin). (2) Inviscid drift: E = 1/2 <psi omega>, Z = 1/2 <omega^2> at 0 and T for each n; print |dE|/E0, |dZ|/Z0 first, decide assertions after seeing the ratios (16 for the solution error is predicted; for the drift it could be 16 or 32, since odd powers of a skew operator are skew). (3) Taylor-Green decay and the energy budget dE/dt = -2 nu Z with the mask on. (4) Phase 2 gate (Orszag-Tang) is where the schedule is slipping: stop refining test infrastructure here.
+
+## 2026-12-04 .. 2026-12-05 (inviscid drift of E and Z)
+Goal: at nu = 0 the Galerkin-truncated nonlinear term conserves E = 1/2 <psi omega> and Z = 1/2 <omega^2> exactly (triads k+p+q = 0 all inside the band). RK4 does not, so the drift must be pure time-stepping error and vanish as dt -> 0. Aliasing breaks the triad cancellation and gives a dt-independent plateau. This is what the test is for: self-convergence cannot see a spatial error, because it cancels in the differences.
+
+### Diagnostics (src/dmhd/diagnostics.py)
+- `E(omega, grid)`, `Z(omega)`, `parseval(omega, grid)`. Parseval for unnormalised fft2: mean(psi omega) = (1/N^4) sum_{k != 0} |omega_hat|^2 / k^2.
+- Checked by printing only, not yet a test: two-mode field cos(3x+y) + cos(2x+y) gives E = 0.075 (= 1/2 (1/2 * 1/10 + 1/2 * 1/5)), Z = 0.5; Parseval agrees to 2.8e-17 on E = 0.075, imaginary part ~1e-18.
+- Drift helper is test scaffolding and lives in tests/helpers.py, not src/ (it imports the solver; diagnostics must not depend on solvers).
+
+### Two-mode field: too weakly nonlinear
+- |J| ~ 1/20 |omega|, so the drift reaches the floor after one halving: one clean ratio each (E 14.8, Z 16.4 at 28 -> 56 steps). Not enough to assert an order on.
+
+### Random band-limited field (tests/test_conservation.py::test_drift)
+- N = 24, l = 2 pi, T = 1, seed 0. White noise -> 2/3 mask -> omega_hat[0,0] = 0 -> rms 1. Zero mean is physical (circulation around a periodic box vanishes) and needed (Poisson inversion drops k = 0, so a mean makes psi and omega inconsistent and inflates Z0). Normalise after zeroing the mean. Ladder n0 = int(lambda T / 0.25) + 1, n0 * 2^i for 6 levels, lambda*dt <= 0.3 asserted in the helper.
+- Signed relative drifts, levels 0..5:
+  - dE/E0: -1.617e-9, -2.333e-11, +9.725e-13, +1.369e-13, +1.071e-14, +9.05e-16
+  - dZ/Z0: -1.125e-8, -3.712e-10, -1.282e-11, -4.771e-13, -1.976e-14, -9.99e-16
+  - ratios E: 69.3, -24.0, 7.1, 12.8, 11.8. Ratios Z: 30.3, 29.0, 26.9, 24.1, 19.8.
+- Reading: two-term fit drift = c4 h^4 + c5 h^5 (h = dt / dt_0), fitted on levels 2-3, predicts the other levels to <0.3% (levels 0-1) and residuals ~1e-16 at 4-5.
+  - E: c4 = +8.7e-10, c5 = -2.5e-9. Opposite signs, so they cancel near h = 0.35: E changes sign between levels 1 and 2, and the pairwise ratio is meaningless across the crossing.
+  - Z: c4 = -6.3e-10, c5 = -1.06e-8. Same sign, so the ratio slides from 32 toward 16 as the h^4 share doubles per halving.
+  - Physics: RK4's leading error is mostly phase, i.e. along the level sets of E and Z. Only the normal component changes an invariant, and that enters one order later, so the apparent order at coarse dt is ~5 (|R(iy)|^2 = 1 - y^6/72 in the linear skew case, where the h^4 term is exactly zero). The state-dependent nonlinearity switches on a small h^4 term, which is the true asymptotic order. Interpretation, not tested separately.
+  - Floor ~2e-16 relative (from the fit residuals), not 1e-15 as assumed from the two-mode field, and not 1e-13 as I guessed from the E dip.
+- My priors were wrong twice ("ratio 16", then "window around 32" and "E dip = floor"). Printing signed drifts settled it: `np.abs` in the helper had hidden the E sign flip.
+
+### Assertions
+- Coarsest |dE|/E0, |dZ|/Z0 > 20 floor (not vacuous; nan-safe form).
+- Z: on pairs with both levels above 20 floor, |r/24 - 1| < 0.4 (window [14.4, 33.6] covers the principled [16, 32] for same-sign h^4 + h^5). Counter of checked pairs, `assert counter >= 3` (4 on this ladder).
+- E and the order bound: |dE_i| <= |dE_0| 16^-i + floor, all relative. Margin shrinks to ~2x at level 5 (asymptotic ratio c4/|c4+c5| ~ 0.54). Do not extend the ladder without a safety factor on the first term, or the floor overtakes the bound.
+
+### Bugs and mistakes on the way
+- N, g used before definition in the test (NameError).
+- `n0 = (lam*T)//0.25` is a float and rounds down: TypeError in `range`, and lambda*dt can exceed the guard. Now `int(...) + 1`.
+- Z-ratio branch `if not (Zs[i] <= f) and (Zs[i-1] <= f)`: missing `not` on the second operand, so the branch never ran and the ratio check was dead code. Caught by reading, not by a test. The counter assertion now guards it.
+- Bound mixed units: absolute dE against `floor_relative` made the slack ~9e-14 relative at E0 = 0.046, vacuous at the fine end. Helper now returns signed relative drifts.
+- Unrelated fix while here: `test_jac_conservation` took `.real` before asserting on `.imag` (vacuous). Now asserts on the complex array first.
+
+### Controls
+- Unmasked IC (mask dropped from the IC only): drift 8.9078e-5 at level 0 and 8.9077e-5 at the failing level. dt-independent plateau, fails the order bound. Shows the test sees a state outside the Galerkin subspace.
+- Wrong mask in Grid.make, M = (N-1)//2 (3M >= N, wrapped triads land in the band): test_drift fails on the Z ratio, |r/24 - 1| = 0.958, i.e. r ~ 1.0 (plateau). 27 other tests fail too (all test_jac_conservation cases). Reverted, src/ clean.
+
+
+Committed: 72f3b73 (branch phase1-nse-validation).
+NEXT: (1) Formal diagnostics test: E = 0.075 and Z = 0.5 on the two-mode field, Parseval agreement. Needed before the energy budget: every drift check is relative, so it is blind to a wrong factor or sign in E, and dE/dt = -2 nu Z needs the absolute normalisation. (2) Carry over from 2026-12-03: test_rollout_stability at lambda*dt = 7 with errstate; re-set floor guard and ratio tolerance in test_rollout. (3) Taylor-Green decay and the energy budget dE/dt = -2 nu Z. (4) Phase 2 gate (Orszag-Tang): drift work took two sessions, stop refining test infrastructure.
+
+## 2026-12-06 (E, Z, Parseval tests; viscous energy budget)
+Goal: pin the absolute normalisation of E and Z (every drift check divides by E0, Z0 and is blind to a wrong factor), then test the nu > 0 path through the integrating factor on the full nonlinear problem: dE/dt = -2 nu Z. Physics: dE/dt = <psi omega_t> = <psi J> + nu <psi lap omega>; the first term vanishes on the truncated grid (previous entry), the second is -nu <omega^2> after two integrations by parts. Exact for the Galerkin system, so any residual is time stepping or quadrature.
+
+### Diagnostics tests (tests/test_diagnostics.py)
+- `test_metrics(l)` for l = 2 pi and 3: omega = cos(2 pi (3x+y)/l) + cos(2 pi (2x+y)/l). Reference Z = 0.5 (independent of l), E = 0.075 (l / 2 pi)^2 (every k scales by 2 pi / l). Absolute tolerance 1e-14. The l = 3 case is the one that catches the 2 pi m / l wavenumber bug class; it is invisible at l = 2 pi. Reference written from the physics, not copied from output.
+- `test_pos_par`: random band-limited zero-mean field. E > 0 (psi_hat = omega_hat / |k|^2, so <psi omega> = sum |omega_hat|^2 / k^2 > 0), and Parseval: mean(psi omega) agrees with N^-4 sum |omega_hat|^2 / |k|^2 to 1e-14 relative (abs of the complex difference, so the imaginary part is covered too).
+- Bug found by reading: `parseval` set the k = 0 entry of |k|^2 to 1, so the spectral side included |omega_hat_0|^2 / N^4 while the real-space side (psi_hat_0 = 0) did not. The two agree only for zero-mean input. Fixed by projecting onto the Galerkin subspace inside the function (mask, omega_hat[0,0] = 0), documented in the docstring: inputs outside the band or with a mean are not detected by it.
+- Controls: sign of poisson_inversion flipped: all three tests fail (test_metrics at both l, test_pos_par on the positivity assert, so the Parseval line was not reached). Drop the 1/2 in E: test_metrics fails (E = 0.15 vs 0.075), test_pos_par still passes. So the absolute and the cross-check tests are independent. Not run: a control that fails the Parseval line on its own (kx**2 instead of kx**2+ky**2 in parseval).
+
+### Budget (tests/test_conservation.py::test_budget)
+- Setup: N = 24, l = 2 pi, nu = 1e-3, T = 1, same random band-limited zero-mean field as test_drift but NOT normalised to rms 1 (seed 0). Chunked run omega_{j+1} = solve_nse(omega_j, nu, Delta, m, l), Delta = T/J, m steps per chunk; E_j, Z_j recorded; Simpson (`scipy.integrate.simpson`, dx = Delta, J even). R = E(T) - E(0) + 2 nu int Z dt.
+- dt must be defined once: dt = T/n, Delta = m dt, m = n // J. First attempt (m0 = ceil(n0/J) with a stale J = 8, m0 = 3) could not be halved to double J (m = 1 forever). Fix: choose dt from the finest J, then J in {J_max, J_max/2, ...} with m = n/J. Also `int(n0/J) + 1` is one step too many when J divides n0; `math.ceil`.
+- Measured R/|dE|, decomposed as R = e(dt) + q(J) (time stepping + quadrature):
+  - J = 8, m = 3, 6, 12, 24 (n = 24..192): -5.29e-9, 2.187e-9, 2.210e-9, 2.199e-9. Plateau independent of dt: the Simpson error at Delta = 1/8. Only the first point sees RK4.
+  - n = 96, J = 8, 16, 32: 2.2105e-9, 1.501e-10, 2.168e-11. Ratios 14.7 (Simpson, ~16), then 6.9: leftover RK4 error at dt = T/96 (~1e-11), not roundoff (~1e-14 relative on a 1e-3 dissipation).
+  - n = 32, J = 32, 16, 8: -1.2018e-9, -1.0734e-9, +9.87e-10. Model check: e(T/32) = -1.21e-9, q(16) = 1.4e-10, q(8) = 2.21e-9 predicts -1.07e-9 and +1.0e-9: matches to the printed digits. The sign flip is the two terms crossing, so a pairwise ratio across it means nothing (same situation as the E drift).
+  - Order of e not claimed: -1.2e-9 at T/32 vs ~+1.3e-11 at T/96 has the right magnitude for dt^4 (x81) but the opposite sign, so there is a competing term.
+- Operating point n = 64 (dt = T/64), J = 16, m = 4: R/|dE| = 1.70e-10, |dE|/E0 = 2.10%. Assertions: lambda dt < 0.3 (lambda from `lam` in tests/helpers.py), dE < 0 (signed), |R|/|dE| < 1e-9 (~6x margin), 0.01 < |dE|/E0 < 0.05 (two-sided, so a solver that ignores nu cannot pass vacuously).
+- Controls (all fail):
+  - nu = 0 passed to solve_nse only (integral keeps nu): dE = +1.97e-14 (RK4 drift), fails `dE < 0`; would also fail |R|/|dE| (~1e10) regardless of the sign.
+  - 2 nu passed to solve_nse: R/|dE| = 0.4999999999. Exactly 1/2 by algebra (dE = -4 nu int Z, integral +2 nu int Z), and the 1e-10 deviation is the measured residual: the budget closes quantitatively.
+  - |k| instead of |k|^2 in L (edit in nse2d.py, reverted, `git diff src/dmhd/solvers/nse2d.py` empty): R/|dE| = 3.16. This one tests solve_nse's construction of the viscous operator, not the test inputs.
+- The test is nearly blind to the RK4 order (quadrature dominates); the rollout order test covers that. Its job is the nu > 0 path through the integrating factor.
+
+### Open
+- `lam` in tests/helpers.py duplicates the lambda block in `drift_helper` and in test_nse.py; switch them over.
+- The ratio and the floor guard in test_rollout, and test_rollout_stability at lambda dt = 7 with errstate (carried over from 2026-12-03).
+NEXT: (1) Taylor-Green decay (exact e^{-2 nu k^2 t}, tests the integrating factor alone, J = 0). (2) Open items above. (3) Phase 2 gate (Orszag-Tang): test infrastructure has taken three sessions, stop refining it.
+
+Committed: 372eef6 (branch phase1-nse-validation).
+
+## 2026-12-07 (Taylor-Green: integrating factor alone)
+Goal: test the viscous operator and the integrating factor with J = 0, where the exact solution is known. For any omega supported on one shell |k|^2 = const, psi = omega / |k|^2, so J(psi, omega) = 0 and omega(t) = omega_0 e^{-nu kappa^2 t}, kappa^2 = |m|^2 (2 pi / l)^2. (E and Z decay as e^{-2 nu kappa^2 t}; omega itself as e^{-nu kappa^2 t}.) With N = 0 the integrating-factor step is exact for any n_steps, so the test also pins stiff stability: explicit RK4 amplifies by R(-3) = 1.375 where the truth is 0.050.
+
+### Tests (tests/test_nse.py)
+- `test_tg(l, a, n_steps)`, l in {2 pi, 3}, a in {1, 3, 10}, n_steps in {1, 4, 16}. Two fields: omega_0 = 2 sin(kx) sin(ky) (kappa^2 = 2 (2 pi / l)^2) and a random field on the shell |k|^2 = 25 (12 modes, rms 1, seed 0; its Laplacian eigenvalue is asserted to 1e-13 first, so the field is on the shell). nu = a l^2 / 8 pi^2 gives nu kappa^2 T = a for the single mode, nu / 12.5 gives the same exponent for the shell. Absolute error < 1e-14.
+- `test_tg_limnu(l, n_steps, X)`, X = nu kappa^2 T in {1e-2, 1e-3, 1e-4, 1e-5, 0}. dev = max|omega - omega_0| = X max|omega_0| (1 - X/2 + ...); assert |dev / (X max|omega_0|) - 1| < X. X = 0: dev < 1e-14 (nothing may change at nu = 0). Parametrised by X, not nu, so the tolerance is the truncation of the expansion.
+- Why a <= 10: scanning nu upward, the absolute error flattens once the exact solution drops to the roundoff floor (~6e-18 on the shell field). Absolute error is meaningless there; tests live where e^{-a} >> floor. Hypothesis, not checked: the floor is the roundoff residual of J on the shell.
+- Measured worst case over all test_tg cases: 2.3e-15 (typical 1e-16 to 1e-15). The 1e-14 tolerance is only ~4x above it, below the 20x I want. Seed and N are fixed so it is deterministic here; loosen to ~5e-14 if it flakes on another platform (a = 10 spurious dissipation of 1e-8 still gives 9e-13).
+
+### Controls (all edits to nse2d.py, reverted each time)
+- |k| for |k|^2 in L: 66 fail (of 74 at the time).
+- Factor 2 in L: 66 fail; limnu quantity ~0.99998 (rate doubled).
+- Wavenumbers in L divided by 2 pi / l (integer wavenumbers): 33 fail, 41 pass. Every failing id is l = 3 (test_linear, test_tg, test_tg_limnu); all l = 2 pi pass. This is why l = 3 is parametrised.
+- Viscous term explicit (L = 0 in if_step, L u_hat added to N): n_steps = 1 errors 0.0142, 2.65, 582 for a = 1, 3, 10 = 2 |R(-a) - e^{-a}| with R the RK4 stability polynomial, as predicted. n_steps >= 4 blow up (1e2 ... 1e206, nan): not the TG mode (z = a / n) but the highest grid modes, z = nu k_max^2 h = O(100) a / n_steps >> 2.78; roundoff there is amplified and then the nonlinear term feeds it. I had predicted ~1e-7 at n = 16 from the TG mode alone: wrong, the stiffness is a property of the grid, not of the solution.
+- Output times (1 - 1e-8): test_tg errors 7.36e-9, 9.96e-10, 9.08e-13 = 2 e^{-a} 1e-8; limnu fails at X = 1e-5 (9.95e-4 vs tolerance 1e-5, = 1e-8 / X). test_tg catches it first, so limnu is not the sole detector of nu-independent dissipation; its extra value is the X = 0 case and the rate scaling.
+- Blindness check: sign of the nonlinear term flipped. All TG tests pass (J = 0, as designed); only test_nonlinear fails in test_nse.py (6 cases, quantity 2.0 = |-j - j| / |j|). The conservation tests are sign-blind too (-J conserves E and Z), so test_nonlinear alone guards the sign.
+
+### Open
+- Run the full suite with the sign of J flipped and record what else fails; if nothing, add a test that sees the sign (Orszag-Tang will be the first thing to exercise it).
+- `lam` dedupe; test_rollout floor guard and ratio tolerance; test_rollout_stability at lambda dt = 7 with errstate (carried over).
+- Parseval-line-only control (kx**2 instead of kx**2 + ky**2).
+NEXT: Phase 2 gate (Orszag-Tang). Test infrastructure has now taken four sessions for the NSE alone; the next session starts MHD.
+
+## 2026-12-12 (Parseval controls, lam dedupe, rollout thresholds)
+Goal: close the open items from 12-06 and 12-07: controls on the Parseval line, one `lam`, and the carried-over `test_rollout` / `test_rollout_stability` edits. Full suite: 216 passed.
+
+### Parseval (tests/test_diagnostics.py::test_pos_par, src/dmhd/diagnostics.py::parseval)
+- Controls on the Parseval line (the positivity line was covered on 12-06):
+  - `kx**2` for `kx**2 + ky**2`: relative error inf (divide by zero: kx = 0 on a whole line of modes). Fails, but through a warning, not a finite mismatch.
+  - N^-4 -> N^-2: 575.0000000000001 = N^2 - 1 for N = 24.
+- The mean projection (`omega_hat[0,0] = 0`) had no test that could see it. The test zero-meaned its own input, so deleting the projection left it green; the bug had been found by reading and no test had ever failed on it. Class: the test input already satisfies the precondition the code under test enforces. Fix: after zeroing, add c = 1 to the field, so the input has an exact mean. Control (projection deleted from parseval): spectral side 0.5430833645527519 against 0.04308336455275191, difference 0.500000 = c^2/2, relative error 11.605. Not c^2: kx[0][0] = ky[0][0] = 1 makes |k|^2 = 2 at k = 0, so the stray term is |omega_hat_0|^2 / (2 N^4) = c^2/2. My prediction (c^2, relative ~26) was off by exactly that factor; the printed numbers settled it. The docstring said "set to 1"; it now says 2.
+- The 2/3 mask inside parseval was redundant. Parseval is orthogonality of Fourier modes and holds for any field on the grid as long as both sides use the same |k|^2; the mask only changed which field both sides saw. Control: deleted it and fed a full-spectrum zero-mean random field (no band limit): still agrees to 1e-14. Removed from parseval, and from the test input, which now covers every mode including Nyquist (a coverage gain, not only cleanup). In the mean control the difference is exactly 0.500000, so the mask removal contributes nothing.
+- Docstring rewritten: mean projection only, |k|^2 = 2 at k = 0, no band limit needed.
+
+### lam (tests/helpers.py)
+- `lam(omega, l)`: dropped the unused `T` and the dead `nu = 0`. `test_rollout`, `test_rollout_stability` and `test_budget` use it; the local is called `la` (a local named `lam` shadows the function: `lam = lam(...)` is an UnboundLocalError).
+- `drift_helper` now calls `lam` too (local renamed `la`; same shadowing reason). Not done, optional: pin lam by hand. On the two-mode field lambda = 7 at every l (k_max = 7 (2 pi / l), v_max = (l / 2 pi) * 1; the l-dependence cancels); would catch the `(N-1)//3` precedence bug at l = 3.
+
+### test_rollout / test_rollout_stability (thresholds from 12-03)
+- test_rollout: ratio tolerance 5% -> 1% (measured deviations 0.03% and 0.08%); floor guard 1e-13 -> 2e-14 (100 f, f ~ 2e-16; the finest d = 1.6e-13 had only 1.6x margin over the old guard, 8x over the new one). Claudio reports the guard-trip control (a fifth ladder level, d ~ 1.0e-14 < 2e-14, must trip) was run and failed as expected; the values were not recorded.
+- test_rollout_stability: unstable case lambda dt = 5.168 (knife edge, nan at 5.169) -> 7. The suite gives 3 RuntimeWarnings (invalid value in fft) from the nan at lambda dt = 7; `np.errstate(over="ignore", invalid="ignore")` around that run is not yet added.
+
+### Open
+- errstate around the lambda dt = 7 run (warnings only, no failures).
+- Optional pinned lam test.
+- `test_tg` abs 1e-14 is ~4x above the measured worst case 2.3e-15 (12-07); accepted by Claudio, deterministic here (fixed seed and N).
+NEXT: Phase 2 (Orszag-Tang). The NSE validation is done; stop refining test infrastructure.
+
+### Sign of J (full suite, sign flipped in `jacobian`)
+- 34 failed, 182 passed: 6 `test_nonlinear` (quantity 2.0 = |-j - j|/|j|), `test_jacobian` (12.0 = 2 max|J|) and 27 `test_jac_mask`. Everything else passes: Taylor-Green, drift, budget and rollout are blind to the sign of J, as designed (-J conserves E and Z, J = 0 on a shell). So the sign is guarded at two levels (the `jacobian` unit tests and the `nonlinear` wrapper test), not by a single test as I feared on 12-07 (that flip was in `nonlinear` and only `test_nse.py` was run). Source reverted, `git diff src/` clean.
