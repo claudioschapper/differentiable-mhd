@@ -411,3 +411,43 @@ NEXT: Phase 2 (Orszag-Tang). The NSE validation is done; stop refining test infr
 
 ### Sign of J (full suite, sign flipped in `jacobian`)
 - 34 failed, 182 passed: 6 `test_nonlinear` (quantity 2.0 = |-j - j|/|j|), `test_jacobian` (12.0 = 2 max|J|) and 27 `test_jac_mask`. Everything else passes: Taylor-Green, drift, budget and rollout are blind to the sign of J, as designed (-J conserves E and Z, J = 0 on a shell). So the sign is guarded at two levels (the `jacobian` unit tests and the `nonlinear` wrapper test), not by a single test as I feared on 12-07 (that flip was in `nonlinear` and only `test_nse.py` was run). Source reverted, `git diff src/` clean.
+
+## 2026-12-13 .. 2026-12-29 (Phase 2 start: merge, rename, MHD equations, stacked state in if_step)
+Goal: start Phase 2. Merge Phase 1, free the name psi for the flux function, derive the 2D resistive MHD system in the repo's conventions, and make `if_step` safe for a stacked (omega, psi) state before `mhd2d.py` uses it.
+
+### Housekeeping
+- `phase1-nse-validation` merged into `main` as 3293617 (no-ff; `main` first fast-forwarded to the README commit 2f8ad08 made on GitHub). Branch `phase2-mhd` created from it.
+- Streamfunction renamed psi -> phi in src and tests: 52 lines in 6 files, checked rename-only. Untouched: earlier LOGBOOK entries (a dated record), `epsilon` in make_figures.py, base64 image data in the notebook. psi now means the magnetic flux function. Committed: a0799b6.
+
+### Equations (derived on paper, 12-16 .. 12-24)
+- Start: incompressible resistive MHD with rho = 1 and B in Alfven units (j = curl B): d_t v + (v.grad)v = -grad p + j x B + nu lap v; d_t B = curl(v x B) + eta lap B; div v = div B = 0.
+- Conventions: v = (phi_y, -phi_x), omega = -lap phi; B = grad psi x e_z = (psi_y, -psi_x) = curl(psi e_z), j = -lap psi; J(f, g) = f_x g_y - f_y g_x. For any scalar f: v.grad f = -J(phi, f) and B.grad f = -J(psi, f).
+- Result:
+    d_t omega = J(phi, omega) - J(psi, j) + nu lap omega
+    d_t psi   = J(phi, psi) + eta lap psi
+- Vorticity step: curl(j x B) = (B.grad) j - (j.grad) B (div B = div j = 0), and (j.grad) B = j_z d_z B = 0 in 2D, the magnetic analogue of vortex stretching vanishing.
+- Induction step, uncurled: with G = (d_t psi - (v x B)_z - eta lap psi) e_z, curl G = (g_y, -g_x, 0) = 0 forces g = g(t), a spatial constant. It only shifts the mean of psi, which B does not see; gauge g = 0, consistent with zero-mean psi. Swapping curl, lap and d_t is allowed: constant-coefficient linear operators commute (Fourier multipliers on the periodic box).
+- Mistake: the first pass wrote v = (-phi_y, phi_x) in the cross product and got d_t psi = J(psi, phi), the wrong sign. The checks B = 0 (recovers NSE) and j = f(psi) (Lorentz term vanishes) cannot see it: they test each equation alone, not the relative sign between them.
+- Energy-exchange check (the one that pins the relative sign): E_K = 1/2 <phi omega>, E_M = 1/2 <psi j> (integration by parts), d_t E_K = <phi d_t omega>, d_t E_M = <j d_t psi> (self-adjointness of -lap). With the cyclic identity (2026-11-09): advection does no work (<phi J(phi, omega)> = 0), the Lorentz term gives -<j J(phi, psi)> to the flow, induction gives +<j J(phi, psi)> to the field. They cancel: energy is exchanged, not created.
+- Budgets (nonlinear parts vanish by the cyclic identity):
+    dE/dt               = -nu <omega^2> - eta <j^2>          (derived)
+    d/dt 1/2 <psi^2>    = -eta <|B|^2>                       (given in chat, not yet rederived by hand)
+    d/dt <omega psi>    = -(nu + eta) <omega j>              (cross-helicity <v.B> = <omega psi>; given in chat, not yet rederived)
+  Enstrophy is no longer conserved: the Lorentz term is a source of vorticity. Do not carry the NSE Z-drift test over to MHD.
+
+### Stacked state in if_step (src/dmhd/timestep.py, tests/test_timestep.py::test_recordingN)
+- Problem (open since 2026-11-08): `ifftn` transforms all axes. On a (2, N, N) state the length-2 inverse DFT along the field axis hands N ((a0 + a1)/2, (a0 - a1)/2) instead of (a0, a1): right shape, plausible fields, no exception.
+- Options considered: (A) an `axes` argument; (B) pass the inverse transform in; (C) N maps Fourier -> Fourier and the stepper never transforms; (D) tuple state. Chose A: smallest change before Orszag-Tang, and the JAX port rewrites the stepper anyway. Default `axes=None` keeps Burgers and NSE unchanged. Weakness accepted: a caller that forgets `axes` gets the silent bug back; only this test guards it.
+- Test: z_hat = stack(fft2 u, fft2 v), u and v from independent seeds; stacked L = (-nu k^2, -eta k^2) with nu = 1, eta = 3, so a wrong per-field damping is visible; spy N returns complex zeros shaped like the STATE (an (N, N) return would broadcast into the (2, N, N) arithmetic and hide shape bugs); the reference uses `ifft2` (last two axes only), so it cannot share the stepper's transform; every assert compares the whole (2, N, N) array, so both fields are checked. dt = 1e-5, tolerance 1e-12.
+- Bug in the first version of the test: the state was built with fftn(np.array([u, v])), which transforms the field axis while building the INPUT. Same class as the bug under test.
+- Controls:
+  - `axes` omitted (all-axes ifftn): fails at stage 1 with 5.318762069136023. Predicted ~2 from field 0 ((v - u)/2, sigma 0.71): wrong. Field 1 dominates: it receives (u - v)/2 instead of v, error (u - 3v)/2, sigma sqrt(10)/2 = 1.58, max over 576 points ~3.3 sigma ~5.2. When an assert takes the max over several fields, predict per field.
+  - `Li[::-1]` passed to `if_step` only (reference E still built from Li): fails with 0.003903883557668575. Stage 1 has no E and passes. Predicted (eta - nu)(dt/2) max|lap u| ~ 2 * 5e-6 * 375 ~ 3.8e-3 (white noise at N = 24: rms |k|^2 ~ 114, max ~3.3x that). Swapping Lu and Lv where they are DEFINED would change the reference too and pass vacuously.
+- Both reverted. Full suite: 216 passed, 3 warnings (the known nan at lambda dt = 7 in test_rollout_stability).
+
+### Open
+- `if_step` docstring does not mention `axes` yet.
+- `jacobian(phi, omega, grid)` is the general bracket; MHD calls it as J(phi, psi) and J(psi, j), so the argument names mislead. Generic names (a, b) pending.
+- Rederive the psi^2 and cross-helicity budgets by hand.
+- errstate around the lambda dt = 7 run (carried).
+NEXT: session 2, `mhd2d.nonlinear` at an instant, no time stepping. (1) Reduction: psi = 0 gives exactly `nse2d.nonlinear`. (2) Hand-derived pair with j not proportional to psi (two modes of different |k|). (3) Instantaneous conservation of E, <psi^2> and <omega psi> for independent random band-limited (omega, psi), to roundoff. Control: flip only the Lorentz term; E and H_c must fail, <psi^2> must still pass.

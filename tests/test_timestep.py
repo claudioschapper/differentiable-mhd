@@ -93,25 +93,29 @@ def test_recordingN():
     g = Grid.make(L, N)
     kx = g.kx_even_der
     ky = g.ky_even_der
-    Li = -(kx**2+ky**2)
+    nu = 1
+    eta = 3
+    Lu = -nu*(kx**2+ky**2)
+    Lv = -eta*(kx**2+ky**2)
+    Li = np.array([Lu, Lv])
     u =  np.random.default_rng(0).standard_normal((N, N))
+    v =  np.random.default_rng(1).standard_normal((N, N))
     u_hat = np.fft.fft2(u)
-    shape = u_hat.shape
+    v_hat = np.fft.fft2(v)
+    z_hat = np.array([u_hat, v_hat])
+    shape = z_hat.shape
     inputs = []
     dt = 1e-5
     E = np.exp(Li*dt/2)
     def N_rec(f):
         inputs.append(f)
-        return np.zeros(shape)
+        return np.zeros(shape, dtype=complex)
     
-    u_hat_step = if_step(np.fft.fftn(u), Li, N_rec, dt)
+    z_hat_step = if_step(z_hat, Li, N_rec, dt, axes=(-2, -1))
     assert len(inputs) == 4
-    assert np.max(np.abs(inputs[0] - np.fft.ifft2(u_hat))) < 1e-12
-    assert np.max(np.abs(inputs[1] - np.fft.ifft2(E*u_hat))) < 1e-12
-    assert np.max(np.abs(inputs[2] - np.fft.ifft2(E*u_hat))) < 1e-12
-    assert np.max(np.abs(inputs[3] - np.fft.ifft2((E**2)*u_hat))) < 1e-12
-    assert np.max(np.abs(u_hat_step- (E**2)*u_hat)) < 1e-12
+    assert np.max(np.abs(inputs[0] - np.fft.ifft2(z_hat))) < 1e-12
+    assert np.max(np.abs(inputs[1] - np.fft.ifft2(E*z_hat))) < 1e-12
+    assert np.max(np.abs(inputs[2] - np.fft.ifft2(E*z_hat))) < 1e-12
+    assert np.max(np.abs(inputs[3] - np.fft.ifft2((E**2)*z_hat))) < 1e-12
+    assert np.max(np.abs(z_hat_step- (E**2)*z_hat)) < 1e-12
 
-
-    
-    
