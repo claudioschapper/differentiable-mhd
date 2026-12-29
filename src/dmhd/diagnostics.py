@@ -2,8 +2,8 @@ from dmhd.spectral import poisson_inversion
 import numpy as np
 
 def E(omega, grid):
-    psi = poisson_inversion(omega, grid)
-    return 1/2*np.mean((psi*omega).real)
+    phi = poisson_inversion(omega, grid)
+    return 1/2*np.mean((phi*omega).real)
 
 def Z(omega):
     return 1/2*np.mean(omega**2)
@@ -11,12 +11,12 @@ def Z(omega):
 def parseval(omega, grid):
     """Cross-check of E's real-space and spectral forms.
 
-    Returns (mean(psi*omega), N^-4 * sum_{k != 0} |omega_hat|^2 / |k|^2), which
-    agree for unnormalised fft2 (Parseval) with psi = poisson_inversion(omega).
+    Returns (mean(phi*omega), N^-4 * sum_{k != 0} |omega_hat|^2 / |k|^2), which
+    agree for unnormalised fft2 (Parseval) with phi = poisson_inversion(omega).
     Both are 2E, so this is a consistency test of poisson_inversion and the
     k-grid, not a source of E.
 
-    The k = 0 mode of omega is zeroed first: psi has no mean, so a nonzero
+    The k = 0 mode of omega is zeroed first: phi has no mean, so a nonzero
     omega_hat[0,0] would add |omega_hat_0|^2 / (N^4 |k|^2) to the spectral side
     only. A nonzero mean in omega is therefore NOT detected by this function.
     |k|^2 at k = 0 is set to 2 (kx = ky = 1) only to avoid 0/0; it multiplies 0.

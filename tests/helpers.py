@@ -32,7 +32,7 @@ def lam(omega, l):
     N = omega.shape[0]
     assert omega.shape == (N,N)
     g = Grid.make(l,N)
-    psi = poisson_inversion(omega, g).real
+    phi = poisson_inversion(omega, g).real
     k_max = 2*np.pi/l*((N-1)//3)
-    v_max = np.max(np.abs(partial_x(psi,g))+np.abs(partial_y(psi,g)))
+    v_max = np.max(np.abs(partial_x(phi,g))+np.abs(partial_y(phi,g)))
     return k_max*v_max

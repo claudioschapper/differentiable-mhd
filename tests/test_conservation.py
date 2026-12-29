@@ -10,19 +10,19 @@ import dataclasses
 
 
 @pytest.mark.parametrize("N", [24, 30, 32])
-@pytest.mark.parametrize("psi_seed", [0, 1, 2])
+@pytest.mark.parametrize("phi_seed", [0, 1, 2])
 @pytest.mark.parametrize("omega_seed", [3, 4, 5])
-def test_jac_conservation(N, psi_seed, omega_seed):
+def test_jac_conservation(N, phi_seed, omega_seed):
     L = 2*np.pi
 
     g = Grid.make(L,N)
-    psi =  np.random.default_rng(psi_seed).standard_normal((N, N))
-    psi_hat = np.fft.fft2(psi)*g.mask_twothirds
-    psi = np.fft.ifft2(psi_hat)
-    assert np.max(np.abs(psi.imag)) < 1e-13
-    psi = psi.real
-    rms_psi = np.sqrt(np.mean(psi**2))
-    rms_grad_psi = np.sqrt(np.mean(((partial_x(psi,g).real)**2 + (partial_y(psi,g).real)**2)))
+    phi =  np.random.default_rng(phi_seed).standard_normal((N, N))
+    phi_hat = np.fft.fft2(phi)*g.mask_twothirds
+    phi = np.fft.ifft2(phi_hat)
+    assert np.max(np.abs(phi.imag)) < 1e-13
+    phi = phi.real
+    rms_phi = np.sqrt(np.mean(phi**2))
+    rms_grad_phi = np.sqrt(np.mean(((partial_x(phi,g).real)**2 + (partial_y(phi,g).real)**2)))
 
     omega =  np.random.default_rng(omega_seed).standard_normal((N, N))
     omega_hat = np.fft.fft2(omega)*g.mask_twothirds
@@ -32,18 +32,18 @@ def test_jac_conservation(N, psi_seed, omega_seed):
     rms_omega = np.sqrt(np.mean(omega**2))
     rms_grad_omega = np.sqrt(np.mean(((partial_x(omega,g).real)**2 + (partial_y(omega,g).real)**2)))
 
-    jac = np.fft.ifft2(jacobian(psi, omega, g)).real
+    jac = np.fft.ifft2(jacobian(phi, omega, g)).real
     rms_jac = np.sqrt(np.mean(jac**2))
 
-    assert np.abs(np.mean(jac*psi)/(rms_psi*rms_jac)) < 1e-14
+    assert np.abs(np.mean(jac*phi)/(rms_phi*rms_jac)) < 1e-14
     assert np.abs(np.mean(jac*omega)/(rms_omega*rms_jac)) < 1e-14
-    assert np.abs(rms_jac/(rms_grad_omega*rms_grad_psi)) > 0.1
+    assert np.abs(rms_jac/(rms_grad_omega*rms_grad_phi)) > 0.1
 
 
 @pytest.mark.parametrize("N", [24, 30])
-@pytest.mark.parametrize("psi_seed", [0, 1, 2])
+@pytest.mark.parametrize("phi_seed", [0, 1, 2])
 @pytest.mark.parametrize("omega_seed", [3, 4, 5])
-def test_jac_failure(N, psi_seed, omega_seed):
+def test_jac_failure(N, phi_seed, omega_seed):
     L = 2*np.pi
 
     g = Grid.make(L,N)
@@ -54,11 +54,11 @@ def test_jac_failure(N, psi_seed, omega_seed):
     bad_mask = np.logical_and(np.abs(mx) <=M, np.abs(my) <= M )
     g = dataclasses.replace(g, mask_twothirds=bad_mask)
 
-    psi =  np.random.default_rng(psi_seed).standard_normal((N, N))
-    psi_hat = np.fft.fft2(psi)*g.mask_twothirds
-    psi = np.fft.ifft2(psi_hat)
-    psi = psi.real
-    rms_psi = np.sqrt(np.mean(psi**2))
+    phi =  np.random.default_rng(phi_seed).standard_normal((N, N))
+    phi_hat = np.fft.fft2(phi)*g.mask_twothirds
+    phi = np.fft.ifft2(phi_hat)
+    phi = phi.real
+    rms_phi = np.sqrt(np.mean(phi**2))
 
     omega =  np.random.default_rng(omega_seed).standard_normal((N, N))
     omega_hat = np.fft.fft2(omega)*g.mask_twothirds
@@ -66,10 +66,10 @@ def test_jac_failure(N, psi_seed, omega_seed):
     omega = omega.real
     rms_omega = np.sqrt(np.mean(omega**2))
 
-    jac = np.fft.ifft2(jacobian(psi, omega, g)).real
+    jac = np.fft.ifft2(jacobian(phi, omega, g)).real
     rms_jac = np.sqrt(np.mean(jac**2))
 
-    assert np.abs(np.mean(jac*psi)/(rms_psi*rms_jac)) > 1e-4
+    assert np.abs(np.mean(jac*phi)/(rms_phi*rms_jac)) > 1e-4
     assert np.abs(np.mean(jac*omega)/(rms_omega*rms_jac)) > 1e-4
 
 def test_drift():
