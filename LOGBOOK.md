@@ -514,3 +514,38 @@ Goal: session 2 of Phase 2. `mhd2d.nonlinear` verified at a single instant, no t
 - Unused imports in tests/test_mhd.py.
 - Carried: `axes` in the if_step docstring; `jacobian` argument names; rederive the psi^2 and cross-helicity budgets by hand; errstate around lambda dt = 7.
 NEXT: session 3, `solve_mhd`. (1) Linear test with nu != eta (N switched off). (2) End-to-end reduction: psi_0 = 0 must reproduce `solve_nse` to roundoff; this is the test that catches a forgotten `axes=(-2, -1)` (N would receive (omega/2, omega/2) and psi would appear from nothing). (3) Ideal drift of E, <psi^2>, <omega psi> scaling with the stepper's order. (4) Budgets dE/dt = -nu <omega^2> - eta <j^2> and the other two. Then Orszag-Tang.
+
+## 2026-12-30 (solve_mhd: linear, psi = 0 and phi = psi tests)
+Goal: session 3 of Phase 2, first half. Put `mhd2d.nonlinear` in the time loop and check it wherever the answer is known in advance.
+
+### Budgets (paper)
+- <psi^2> and <omega psi> budgets rederived by hand; both agree with the 12-13 entry.
+- Mistakes on the way: +psi J(phi, omega) carried into the main line where the side calculation gave a minus (the brackets would add instead of cancel), and lap psi = +j (the same j sign as in session 2). The limit phi = psi, nu = eta catches the second: <omega psi> = E there, so both budgets must coincide.
+
+### solve_mhd (src/dmhd/solvers/mhd2d.py)
+- State in and out: stacked PHYSICAL (omega, psi), shape (2, N, N). L = (-nu k^2, -eta k^2); `if_step` called with axes=(-2, -1).
+
+### test_linear (N in {20, 24, 28}, n_steps 1 to 1000, l in {2 pi, 3}: 24 runs)
+- N switched off with a stub returning (2, N, N); omega and psi on different modes (|m|^2 = 13 and 10), nu = 0.05, eta = 0.03.
+- Control, nu and eta swapped in L: 24/24 fail, 0.156666 at l = 3 for every n_steps. Predicted 0.15667 from psi (omega gives 0.123).
+- Blind to everything that enters through N, including `axes`.
+
+### test_psizero (N in {20, 24, 28})
+- psi_0 = 0 reproduces `solve_nse`, and psi stays exactly 0. Guard: the nonlinear term changes omega by 0.26-0.37 relative to pure diffusion (threshold 0.1).
+- Control, `axes` omitted: 3/3 fail with nan. Claude predicted a finite O(1) error: wrong. N receives psi = omega/2, a large rough field, and the Lorentz term takes three derivatives of it, so the corrupted equations are far stiffer than the dt from `lam` (which only sees v) allows.
+- nan alone does not identify the bug. Scratch runs at N = 20: with 16000 steps the run is finite and max|psi| ~ 60 instead of 0; with omega_0 x 0.1 the omega error is ~6.8 relative at 200 and at 2000 steps, so it comes from the equations and not from dt.
+
+### test_psieqphi (N = 24, nu = eta = 0.05)
+- phi_0 = psi_0, random band-limited field: J(phi, omega) = J(psi, j) and J(phi, psi) = 0, so every mode decays as e^{-nu k^2 t}. The MHD analogue of Taylor-Green, but broadband. Physically, magnetic tension balances inertia.
+- dt from 2 lam, since signals travel at v +- B and here B = v. Relative error 5.1e-15 (omega), 3.9e-15 (psi), tolerance 1e-13. Guard: max|J(phi_0, omega_0)| = 1.8, threshold 0.5 (N = 0 would pass the test otherwise).
+- Controls: Lorentz sign flipped, omega error 0.458; eta = 0.03 in the solver, omega error 0.0439.
+- Lorentz flip on the whole of test_mhd.py: 34 failed (27 conservation, 6 hand-derived, this one). test_reduction and test_psizero pass, as they must with psi = 0.
+- Mistake on the way: decay built from the 1D `waveseven`, which broadcast to e^{-nu ky^2 T} and dropped kx^2 (error 31.12). Class: shape mismatch hidden by broadcasting. The solver was right, the reference was wrong.
+
+Full suite: 278 passed, 3 warnings (the known nan at lambda dt = 7).
+
+### Open
+- Docstrings: `solve_mhd` and `mhd2d.nonlinear` are still NSE copies (no psi equation, no eta; <B> = 0 is an assumption, a mean field cannot be removed by a Galilean shift).
+- test_psizero asserts agreement below 1e-15 (measured 0.0): tight, a reordering of operations could trip it.
+- Carried: swapped `j_hat_hand_0`/`_1` names; unused imports in test_mhd.py; `axes` in the if_step docstring; `jacobian` argument names; errstate around lambda dt = 7.
+NEXT: ideal drift (nu = eta = 0) of E, 1/2 <psi^2> and <omega psi>. Extend `lam` to v +- B first (psi = 0 gives the old value, phi = psi twice it). Independent random omega and j, each rms 1, psi = poisson_inversion(j). Normalise the <omega psi> drift by E_0. Print the ratios before setting thresholds. Then the budgets, then Orszag-Tang.
