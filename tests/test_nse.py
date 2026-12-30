@@ -12,7 +12,7 @@ import pytest
 def test_linear(monkeypatch, N, n_steps, l):
     monkeypatch.setattr(
         "dmhd.solvers.nse2d.nonlinear",
-        lambda omega, l, grid: np.zeros((N, N), dtype=complex),
+        lambda omega, grid: np.zeros((N, N), dtype=complex),
     )
     g = Grid.make(l,N)
     x, y = g.coords
@@ -32,7 +32,7 @@ def test_nonlinear(N, l):
     x, y = g.coords
 
     omega = np.cos(3*(2*np.pi/l)*x+ 2*np.pi/l*y)+ np.cos(2*(2*np.pi/l)*x+ 2*np.pi/l*y)
-    j_hat = nonlinear(omega, l, g)
+    j_hat = nonlinear(omega, g)
     j_hat_hand = np.fft.fft2(-1/20*(np.cos((2*np.pi/l)*x) -np.cos(5*(2*np.pi/l)*x+2*(2*np.pi/l)*y)))
     max_j = np.max(np.abs(j_hat_hand))
     assert max_j > 0.1

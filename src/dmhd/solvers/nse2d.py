@@ -30,17 +30,17 @@ def solve_nse(omega0, nu, T, n_steps, l):
     for i in range(n_steps):
         # RHS = L*omega_hat + N(omega): L = -nu|k|^2 (diffusion, integrating factor),
         # N = FFT[+J(phi, omega)] since v.grad(omega) = -J with v = (phi_y, -phi_x)
-        omega_hat = if_step(omega_hat, L, lambda u: nonlinear(u, l, g), h_t)
+        omega_hat = if_step(omega_hat, L, lambda u: nonlinear(u, g), h_t)
 
     return np.fft.ifft2(omega_hat).real
 
 
-def nonlinear(omega, l, grid):
+def nonlinear(omega, grid):
     """Nonlinear term J(phi, omega), 2/3-dealiased. (coming from advection term)
 
     u: physical-space field on n x n grid (the real part is taken before squaring).
     Returns a Fourier array: FFT2[J(poission_inversion(omega), omega)], masked to |k| <= n//3.
-    Where n is the number of grid points per axis, l is the length of the grid.
+    Where n is the number of grid points per axis.
     Matches the if_step contract (N takes a physical field, returns a Fourier array).
     """
     return jacobian(poisson_inversion(omega, grid), omega, grid)

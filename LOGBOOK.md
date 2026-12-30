@@ -451,3 +451,66 @@ Goal: start Phase 2. Merge Phase 1, free the name psi for the flux function, der
 - Rederive the psi^2 and cross-helicity budgets by hand.
 - errstate around the lambda dt = 7 run (carried).
 NEXT: session 2, `mhd2d.nonlinear` at an instant, no time stepping. (1) Reduction: psi = 0 gives exactly `nse2d.nonlinear`. (2) Hand-derived pair with j not proportional to psi (two modes of different |k|). (3) Instantaneous conservation of E, <psi^2> and <omega psi> for independent random band-limited (omega, psi), to roundoff. Control: flip only the Lorentz term; E and H_c must fail, <psi^2> must still pass.
+
+## 2026-12-29 .. 2026-12-30 (mhd2d.nonlinear at an instant)
+Goal: session 2 of Phase 2. `mhd2d.nonlinear` verified at a single instant, no time stepping: reduction to NSE, a hand-derived pair, and instantaneous conservation of the three ideal invariants, each with controls that show which sign pairing it sees.
+
+### Interface (src/dmhd/solvers/mhd2d.py)
+- `nonlinear(state, grid)`: state = stacked PHYSICAL (omega, psi), shape (2, N, N). phi = poisson_inversion(omega), j = -laplacian(psi). Returns the stacked masked Fourier array (J(phi, omega) - J(psi, j), J(phi, psi)). Built directly from `jacobian`, `poisson_inversion`, `laplacian`, NOT from `nse2d.nonlinear`, so the reduction test compares two independent paths.
+- `l` dropped from `nse2d.nonlinear` (it was never used) and from every call: the stepper lambda in `solve_nse`, the monkeypatched stub in `test_linear`, `test_nonlinear` in test_nse.py.
+- Physical asymmetry: phi is two derivatives smoother than omega (1/k^2), j two derivatives rougher than psi (k^2). J(psi, j) is the roughest term in the system (effectively three derivatives of psi): where dealiasing matters most and where current sheets show first.
+
+### test_reduction (tests/test_mhd.py)
+- psi = 0, random omega, N = 10: row 0 equals `nse2d.nonlinear(omega)` to 1e-12, row 1 == 0 exactly (pins the row order).
+- Control: psi random (seed 1): 725.5073962906642 (unnormalised fft2 units).
+
+### test_nonlinear: hand-derived pair (N in {20, 24, 28}, l in {2 pi, 3})
+- psi = cos A + cos B, A = 3x + y (|k|^2 = 10), B = 2x + y (|k|^2 = 5); omega = cos(x + y) (|k|^2 = 2); all in units of 2 pi / l. Two modes of DIFFERENT |k| on purpose: a single mode has j proportional to psi and the Lorentz term vanishes identically.
+- J(psi, lap psi) = 5 sin A sin B = 5/2 (cos x - cos(5x + 2y)). General form for two modes: (|k_A|^2 - |k_B|^2)(k_A x k_B) sin A sin B; here (10 - 5)(3*1 - 1*2) = 5. The Lorentz force vanishes for equal |k| (j proportional to psi on a shell: force-free) and for parallel wavevectors.
+- Vorticity row: -J(psi, j) = +J(psi, lap psi), scaled by (2 pi / l)^4 (j adds two derivatives, J two more). J(phi, omega) = 0 (single-mode omega).
+- Induction row: phi = +1/2 cos(x + y), J(phi, psi) = -1/2 (cos 2x - cos(4x + 2y)) - 1/4 (cos x - cos(3x + 2y)). Scale-free in l: the 1/k^2 in phi cancels J's two derivatives.
+- Mistakes on the way:
+  - j written as lap psi instead of -lap psi, in the derivation AND in mhd2d.py. Code and reference carried the same wrong sign, so at l = 2 pi they agreed and the test would have passed with the Lorentz force pointing the wrong way. Class: a shared error in reference and code cancels in the comparison.
+  - phi = -1/2 cos(x + y) (Poisson sign, the same slip in the other direction).
+  - Reference amplitudes without (2 pi / l)^4: first failure 18.241301932642468 at l = 3 = (2 pi / 3)^4 - 1 = 19.24 - 1 exactly.
+- Controls:
+  - Lorentz sign flipped: 2.0 at every (N, l). I predicted 38.5 at l = 3: wrong, the normaliser max_j is the Lorentz row at both l (980 vs 196 at N = 28, l = 2 pi), so it scales by the same (2 pi / l)^4 and the ratio is exactly 2.
+  - Induction sign flipped: 0.4 at l = 2 pi (2 * 196 / 980), 0.02078861406573579 at l = 3 (= 0.4 / 19.24). Row 1 does not scale with l, so this is the control where the two box sizes must differ.
+  - Advection sign flipped: passes (J(phi, omega) = 0 for this pair; test_reduction catches it).
+
+### test_nl_conservation (N in {24, 30, 32}, psi seeds 0-2, omega seeds 3-5: 27 runs)
+- Independent random (omega, psi), band-limited by the grid mask (exact cancellation needs 3M < N), imaginary parts checked. Output transformed back with ifftn over the spatial axes; imaginary part asserted RELATIVE to max|real| < 1e-14.
+- Asserted to 1e-14, each normalised by rms products of the fields involved:
+  - energy      <phi * row0> + <j * row1> = 0   (weights = functional derivatives of E)
+  - <psi^2>      <psi * row1> = 0
+  - cross-hel.   <psi * row0> + <omega * row1> = 0
+  Measured maxima (from 1e-18 probes): E ~7e-17, <psi^2> ~6.7e-17, cross-helicity 1.33e-16. Margin 75-150x; same floor as Phase 1 (8.9e-17).
+- Guards against a trivial pass:
+  - row 1: rms(row1) / (rms|grad psi| rms|grad phi|) = 0.53-0.60, threshold 0.1.
+  - row 0: rms(row0) / (rms|grad omega| rms|grad phi| + rms|grad j| rms|grad psi|) = 0.118-0.142, threshold 0.03 (~4x below the minimum, as for the Phase 1 Jacobian guard). The ratio is low for a physical reason: j and psi are the same field, single-shell components are force-free, only cross-shell pairs contribute.
+  - Guard control: rms_row0 x 0.1 -> 0.012-0.016, fails (run at threshold 0.1; below 0.03 by the same numbers).
+- Mistakes on the way:
+  - Products of PHYSICAL fields with the FOURIER output of `nonlinear` (its if_step contract): values ~1e-4 with no N trend. Class: an array in the wrong space (as with the mask on 11-08).
+  - rms_row1 computed from nl[0] (copy-paste).
+  - Imaginary-part check absolute at 1e-13 failed at 2-4e-13: |nl| ~ 1e3-1e4, so roundoff is ~1e-16 relative. Absolute thresholds on unnormalised quantities drift; use ratios (third time in this logbook).
+  - Row-0 guard written as rms_row0 / (a) + b > 0.1: precedence made it (rms_row0 / a) + b with b ~ 800-4000, so it could never fail. Class: vacuous assertion. Found only by printing the guard's value.
+  - `10e-1` is 1.0, not 0.1 (a control that changed nothing).
+- Controls (each flip in mhd2d.py, reverted; individual asserts removed to see what the others catch):
+
+  | flip in             | energy           | <psi^2> | cross-hel.     | test_nonlinear       | test_reduction |
+  |---------------------|------------------|---------|----------------|----------------------|----------------|
+  | Lorentz  -J(psi, j) | fails 1e-3..2e-2 | passes  | passes         | 2.0                  | passes         |
+  | induction J(phi,psi)| fails 1e-3..2e-2 | passes  | fails 5e-6..7e-4 | 0.4 / 0.0208       | passes         |
+  | advection J(phi,om) | passes           | passes  | fails 5e-6..7e-4 | passes             | 25.37          |
+
+  Energy pins Lorentz vs induction (the motor/dynamo exchange); cross-helicity pins advection vs induction; <psi^2> sees no sign (every term vanishes alone) and guards structure (e.g. omega in place of psi in row 1). A global sign of J passes all three; test_nonlinear guards it.
+  I first predicted that a Lorentz flip breaks cross-helicity too: wrong, <psi * J(psi, j)> = 0 whatever the sign.
+  Lorentz and induction flips break energy by the same amount (both leave 2 <j J(phi, psi)>): 8.8256e-4 vs 8.8265e-4 at [4-0-24], different only through rms_row0 in the normaliser.
+- Full suite: 250 passed, 3 warnings (the known nan at lambda dt = 7).
+
+### Open
+- mhd2d.nonlinear docstring is still a copy of the NSE one (says J(phi, omega)).
+- Reference arrays in test_nonlinear: `j_hat_hand_1` is row 0 and `j_hat_hand_0` is row 1; rename.
+- Unused imports in tests/test_mhd.py.
+- Carried: `axes` in the if_step docstring; `jacobian` argument names; rederive the psi^2 and cross-helicity budgets by hand; errstate around lambda dt = 7.
+NEXT: session 3, `solve_mhd`. (1) Linear test with nu != eta (N switched off). (2) End-to-end reduction: psi_0 = 0 must reproduce `solve_nse` to roundoff; this is the test that catches a forgotten `axes=(-2, -1)` (N would receive (omega/2, omega/2) and psi would appear from nothing). (3) Ideal drift of E, <psi^2>, <omega psi> scaling with the stepper's order. (4) Budgets dE/dt = -nu <omega^2> - eta <j^2> and the other two. Then Orszag-Tang.
