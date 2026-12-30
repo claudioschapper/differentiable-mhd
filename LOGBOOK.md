@@ -549,3 +549,59 @@ Full suite: 278 passed, 3 warnings (the known nan at lambda dt = 7).
 - test_psizero asserts agreement below 1e-15 (measured 0.0): tight, a reordering of operations could trip it.
 - Carried: swapped `j_hat_hand_0`/`_1` names; unused imports in test_mhd.py; `axes` in the if_step docstring; `jacobian` argument names; errstate around lambda dt = 7.
 NEXT: ideal drift (nu = eta = 0) of E, 1/2 <psi^2> and <omega psi>. Extend `lam` to v +- B first (psi = 0 gives the old value, phi = psi twice it). Independent random omega and j, each rms 1, psi = poisson_inversion(j). Normalise the <omega psi> drift by E_0. Print the ratios before setting thresholds. Then the budgets, then Orszag-Tang.
+
+## 2026-12-30 .. 2026-12-31 (MHD ideal drift and dissipation budgets)
+Goal: session 3 of Phase 2, second half. Runs where every term is active and no exact solution exists: check what `solve_mhd` conserves at nu = eta = 0, and that dissipation removes exactly what the budgets say.
+
+### Added
+- diagnostics.py: `Ch` = <omega psi> = <v.B> (cross-helicity), `mspot` = 1/2 <psi^2>. Magnetic energy is `E(j, grid)`, since 1/2 <psi j> has the same form as 1/2 <phi omega>.
+- helpers.py: `lamex(state, l)` = k_max max(|v_x| + |v_y| + |B_x| + |B_y|), because signals travel at v +- B. Reduces to `lam` for psi = 0 and to 2 lam for phi = psi. Upper bound, at most a factor 2 above the exact maximum over the two signs.
+- helpers.py: `drift_helper_mhd`.
+
+### test_driftmhd (N = 24, l = 2 pi, T = 1, nu = eta = 0)
+- Independent random band-limited omega (seed 0) and psi (seed 1), omega and j scaled to rms 1. First level at lambda dt = 0.25: 35 steps, then five halvings.
+- Relative drift (E and <omega psi> by E_0, 1/2 <psi^2> by its initial value):
+
+  | steps | E         | <omega psi> | 1/2 <psi^2> |
+  |-------|-----------|-------------|-------------|
+  | 35    | -4.20e-9  | -1.42e-9    | -1.31e-8    |
+  | 70    | -1.77e-10 | -7.41e-11   | -4.90e-10   |
+  | 140   | -8.35e-12 | -4.17e-12   | -2.02e-11   |
+  | 280   | -4.38e-13 | -2.46e-13   | -9.40e-13   |
+  | 560   | -2.57e-14 | -1.49e-14   | -4.94e-14   |
+  | 1120  | ~1e-15    | ~1e-15      | ~4e-15      |
+
+- <omega psi> ratios 19.2, 17.8, 16.9, 16.5, approaching 16 from above; asserted within 30%. E and <psi^2> start with larger ratios (RK4 damps oscillations, |R(iz)|^2 ~ 1 - z^6/72 per step, a dt^5 effect over the run) and are only bounded by drift_0 16^-i + 1e-14. For other initial data the <psi^2> drift changes sign and its ratios mean nothing.
+- Controls (sign flips in `mhd2d.nonlinear`, all six levels; "conv." = shrinks to roundoff):
+
+  | flip      | E              | <omega psi>   | 1/2 <psi^2> |
+  |-----------|----------------|---------------|-------------|
+  | Lorentz   | 4.69e-3, flat  | conv.         | conv.       |
+  | induction | -5.79e-3, flat | 6.75e-3, flat | conv.       |
+
+  Same pattern as the sign table of 12-30 (nonlinear at an instant). In the test the induction flip stops at the <omega psi> assert; its E value is from a scratch run.
+
+### test_budget_mhd (nu = 1e-3, eta = 3e-3, T = 1, 64 steps, 16 segments, Simpson)
+- omega rms 1, j rms 2: unequal on purpose, with equal amplitudes a nu/eta swap would barely show.
+- Relative residuals: E 9.8e-10, <omega psi> 3.2e-7, 1/2 <psi^2> 1.6e-8 (tolerances 1e-8, 3e-6, 1e-7). Changes over the run: E -13%, <psi^2> -21%.
+- <omega psi> GROWS (+4.4e-4), because <omega j> < 0 throughout. Allowed: its budget has no fixed sign.
+- The <omega psi> and <psi^2> residuals are mostly quadrature error: at 256 steps, 16 -> 32 -> 64 samples gives 2.6e-7, 1.6e-8, 1.2e-9 for <omega psi>, about fourth order.
+- Controls: nu and eta swapped in the E integral, 0.4029; eta <j^2> dropped, residual -9.531e-3 = -eta int <j^2> dt (0.901 relative). Scratch run only: nu for eta in the <psi^2> integral, 0.667 = 1 - nu/eta.
+
+### Mistakes worth not repeating
+- Stale variable, twice: dE used psi from the INITIAL state (E stuck at 0.524), <omega j> used the initial omega. A drift that does not shrink with dt is never a time-stepping error: suspect the measurement or the equations.
+- `Ch` first computed <omega j> (the budget's right-hand side) instead of <omega psi>: stuck at 0.187.
+- Sign of the <omega psi> integral: residual 2.0000. Exactly 2 means a flipped sign; the stale omega alone gave 1.47, not a recognisable number, which points to wrong data.
+- `np.mean(j*2)` for `np.mean(j**2)`: j has zero mean, so the "rms" was the root of roundoff, B became enormous and `lamex` asked for so many steps that the test ran for minutes without finishing.
+- Same seed for omega and psi: correlated fields, <omega psi> ratios 37 and 48.
+- psi at rms 1 instead of j: E_M / E_K ~ 400, 650 steps at the first level, and an E test nearly blind to the kinetic part.
+- Script code at module level in helpers.py and test files runs at every pytest import.
+
+Conservation and budgets say nothing about resolution: the truncated system satisfies them at N = 24.
+Full suite: 280 passed, 3 warnings (the known nan at lambda dt = 7).
+
+### Open
+- `drift_helper_mhd` has no cap on n0; an assert would make a bad initial state fail at once instead of hanging.
+- `Ch` does not use its `grid` argument; unused `laplacian` import in diagnostics.py.
+- Carried: NSE docstrings on `mhd2d.nonlinear` and `solve_mhd`; test_psizero at 1e-15; swapped `j_hat_hand_0`/`_1` names; unused imports in test_mhd.py; `axes` in the if_step docstring; `jacobian` argument names; errstate around lambda dt = 7.
+NEXT: Orszag-Tang, the Phase 2 gate. Incompressible references only (Orszag & Tang 1979; Biskamp & Welter 1989; Politano, Pouquet & Sulem 1989). Fix the initial condition in our sign conventions on paper first, then a resolution study: E(k) must fall off before the cutoff when the current sheets are thinnest.

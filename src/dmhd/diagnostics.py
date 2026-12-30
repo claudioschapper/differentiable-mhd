@@ -1,4 +1,4 @@
-from dmhd.spectral import poisson_inversion
+from dmhd.spectral import poisson_inversion, laplacian
 import numpy as np
 
 def E(omega, grid):
@@ -7,6 +7,12 @@ def E(omega, grid):
 
 def Z(omega):
     return 1/2*np.mean(omega**2)
+
+def Ch(state, grid):
+    return np.mean(state[0]*(state[1]))
+
+def mspot(state):
+    return 1/2*np.mean(state[1]**2)
 
 def parseval(omega, grid):
     """Cross-check of E's real-space and spectral forms.
